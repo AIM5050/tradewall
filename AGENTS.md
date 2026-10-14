@@ -8,3 +8,8 @@
 > Commits you push to the connected branch sync back to Lovable and show up in
 > the editor, so keep the branch in a working state.
 <!-- LOVABLE:END -->
+
+- Strategy logic lives in pure functions in src/lib/engine.ts (tested in src/test/engine.test.ts); UI only renders its output — keeps rules testable.
+- Dhan API calls go through the dhanCall server function with user-supplied credentials from browser storage — avoids CORS and keeps calls server-side.
+- Demo mode uses the deterministic simulator in src/lib/sim.ts — app works without a token.
+- Trade journal persists in browser localStorage — no backend enabled yet.
