@@ -97,7 +97,7 @@ export type MarketState = {
   expiry: string | null;
 };
 
-const POLL_MS = 5000;
+const POLL_MS = 60000;
 const SIM_MS = 1500;
 
 export function useMarket(settings: Settings) {
@@ -138,7 +138,7 @@ export function useMarket(settings: Settings) {
         type ChainUpd = { chain: Strike[]; expiry: string | null };
         let chainUpd: ChainUpd | null = null;
         if (Date.now() >= chainAt.current) {
-          chainAt.current = Date.now() + 15000;
+          chainAt.current = Date.now() + 60000;
           try {
             chainUpd = (await call({ data: { ...creds, action: "optionchain", payload } })) as unknown as ChainUpd;
           } catch {}
