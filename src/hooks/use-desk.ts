@@ -1,0 +1,188 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useServerFn } from "@tanstack/react-start";
+import { createSim, M5, type Candle, type Strike } from "@/lib/sim";
+import { dhanCall } from "@/lib/dhan.functions";
+import { closeTrade, openTrade, type Signal, type Trade } from "@/lib/engine";
+
+export type Settings = {
+  mode: "demo" | "live";
+  clientId: string;
+  token: string;
+  tokenSavedAt: number | null;
+  futId: string;
+  futSymbol: string;
+};
+const SKEY = "mcx-desk-settings";
+const JKEY = "mcx-desk-journal";
+const DEFAULT: Settings = { mode: "demo", clientId: "", token: "", tokenSavedAt: null, futId: "", futSymbol: "" };
+
+export function useSettings() {
+  const [s, setS] = useState<Settings>(DEFAULT);
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(SKEY);
+      if (raw) setS({ ...DEFAULT, ...JSON.parse(raw) });
+    } catch {}
+  }, []);
+  const save = useCallback((n: Settings) => {
+    setS(n);
+    localStorage.setItem(SKEY, JSON.stringify(n));
+  }, []);
+  return [s, save] as const;
+}
+
+function seedJournal(): Trade[] {
+  const now = Date.now();
+  const rows: [string, number, number, number, number, number, boolean][] = [
+    // dir, entry, sl, t1, t2, exit, t1Hit
+    ["BUY", 5852, 5838, 5873, 5950, 5950, true],
+    ["SELL", 6042, 6056, 6021, 5950, 6056, false],
+    ["BUY", 5866, 5855, 5882, 5950, 5866, true],
+    ["SELL", 6031, 6046, 6009, 5950, 5975, true],
+    ["BUY", 5848, 5835, 5868, 5900, 5835, false],
+    ["BUY", 5871, 5859, 5889, 5950, 5925, true],
+    ["SELL", 6055, 6068, 6036, 6000, 6000, true],
+    ["SELL", 6020, 6033, 6000, 5950, 6033, false],
+    ["BUY", 5859, 5846, 5878, 5940, 5940, true],
+    ["BUY", 5880, 5868, 5898, 5950, 5880, true],
+    ["SELL", 6048, 6061, 6029, 5980, 6010, true],
+    ["BUY", 5845, 5832, 5864, 5925, 5832, false],
+  ];
+  const setups = ["5m CHoCH ↑ @ Put Wall 5850", "5m BOS ↓ @ Call Wall 6050", "5m BOS ↑ @ 15m BULL FVG", "5m CHoCH ↓ @ Call Wall 6050"];
+  return rows.map(([dir, entry, sl, t1, t2, exit, t1Hit], i) => {
+    const sig: Signal = { dir: dir as "BUY" | "SELL", entry, sl, t1, t2, risk: Math.abs(entry - sl), setup: setups[i % 4]! };
+    const opened = now - (rows.length - i) * 86400000 * 0.8;
+    const tr = { ...openTrade(sig, opened), t1Hit, demo: true, sl: t1Hit ? entry : sl };
+    return closeTrade(tr, exit, opened + (25 + i * 9) * 60000, exit === sl ? "Structural stop loss hit" : t1Hit && exit === entry ? "Breakeven stop hit" : "Target reached");
+  });
+}
+
+export function useJournal() {
+  const [trades, setTrades] = useState<Trade[]>([]);
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(JKEY);
+      setTrades(raw ? JSON.parse(raw) : seedJournal());
+    } catch {
+      setTrades(seedJournal());
+    }
+  }, []);
+  useEffect(() => {
+    if (trades.length) localStorage.setItem(JKEY, JSON.stringify(trades));
+  }, [trades]);
+  const upsert = useCallback((t: Trade) => {
+    setTrades((prev) => {
+      const i = prev.findIndex((x) => x.id === t.id);
+      if (i < 0) return [...prev, t];
+      const n = [...prev];
+      n[i] = t;
+      return n;
+    });
+  }, []);
+  const clear = useCallback(() => {
+    localStorage.removeItem(JKEY);
+    setTrades([]);
+  }, []);
+  return { trades, upsert, clear };
+}
+
+export type MarketState = {
+  candles: Candle[];
+  chain: Strike[];
+  ltp: number | null;
+  status: "idle" | "ok" | "error" | "loading";
+  error: string | null;
+  lastUpdate: number | null;
+  nextRefreshIn: number;
+  expiry: string | null;
+};
+
+const POLL_MS = 5000;
+const SIM_MS = 1500;
+
+export function useMarket(settings: Settings) {
+  const call = useServerFn(dhanCall);
+  const [m, setM] = useState<MarketState>({
+    candles: [], chain: [], ltp: null, status: "loading", error: null, lastUpdate: null, nextRefreshIn: 0, expiry: null,
+  });
+  const nextAt = useRef(0);
+  const chainAt = useRef(0);
+
+  useEffect(() => {
+    let alive = true;
+    if (settings.mode === "demo") {
+      const sim = createSim(7);
+      const push = () =>
+        setM({ candles: [...sim.candles.map((c) => ({ ...c }))], chain: sim.chain(), ltp: sim.candles.at(-1)!.c, status: "ok", error: null, lastUpdate: Date.now(), nextRefreshIn: SIM_MS, expiry: "SIM" });
+      push();
+      nextAt.current = Date.now() + SIM_MS;
+      const id = setInterval(() => {
+        sim.step();
+        nextAt.current = Date.now() + SIM_MS;
+        push();
+      }, SIM_MS);
+      return () => clearInterval(id);
+    }
+    const creds = { clientId: settings.clientId, token: settings.token };
+    const poll = async () => {
+      if (!settings.futId) {
+        setM((p) => ({ ...p, status: "error", error: "Set the CRUDEOIL futures Security ID (or run auto lookup) in Settings" }));
+        return;
+      }
+      try {
+        const payload = { securityId: settings.futId };
+        const [intra, ltp] = await Promise.all([
+          call({ data: { ...creds, action: "intraday", payload } }),
+          call({ data: { ...creds, action: "ltp", payload } }),
+        ]);
+        type ChainUpd = { chain: Strike[]; expiry: string | null };
+        let chainUpd: ChainUpd | null = null;
+        if (Date.now() >= chainAt.current) {
+          chainAt.current = Date.now() + 15000;
+          try {
+            chainUpd = (await call({ data: { ...creds, action: "optionchain", payload } })) as unknown as ChainUpd;
+          } catch {}
+        }
+        if (!alive) return;
+        const candles = (intra as { candles: Candle[] }).candles;
+        const l = (ltp as { ltp: number | null }).ltp;
+        const last = candles.at(-1);
+        if (last && l != null && last.t + M5 > Date.now()) {
+          last.c = l;
+          last.h = Math.max(last.h, l);
+          last.l = Math.min(last.l, l);
+        }
+        setM((p) => ({
+          ...p,
+          candles,
+          ltp: l ?? last?.c ?? null,
+          chain: chainUpd?.chain ?? p.chain,
+          expiry: chainUpd?.expiry ?? p.expiry,
+          status: "ok",
+          error: null,
+          lastUpdate: Date.now(),
+        }));
+      } catch (e) {
+        if (alive) setM((p) => ({ ...p, status: "error", error: e instanceof Error ? e.message : String(e) }));
+      }
+    };
+    setM((p) => ({ ...p, status: "loading", candles: [], chain: [] }));
+    poll();
+    nextAt.current = Date.now() + POLL_MS;
+    const id = setInterval(() => {
+      nextAt.current = Date.now() + POLL_MS;
+      poll();
+    }, POLL_MS);
+    return () => {
+      alive = false;
+      clearInterval(id);
+    };
+  }, [settings.mode, settings.clientId, settings.token, settings.futId, call]);
+
+  const [, force] = useState(0);
+  useEffect(() => {
+    const id = setInterval(() => force((x) => x + 1), 250);
+    return () => clearInterval(id);
+  }, []);
+  return { ...m, nextRefreshIn: Math.max(0, nextAt.current - Date.now()) };
+}
