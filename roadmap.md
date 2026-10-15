@@ -1,0 +1,4 @@
+- [ ] Replace the rigid macro-bias veto with classified, evidence-based breakout, breakdown, pullback, and rejection trade candidates.
+- [ ] Use only market fields actually supplied by Dhan/demo; make missing futures OI/hedging evidence explicit rather than claiming it is detected.
+- [ ] Surface setup class, confluence evidence, confidence tier, and structural stop/targets in the desk.
+- [ ] Add and run scenario-focused engine tests; verify preview build and current observability logs.
