@@ -58,18 +58,37 @@ function Journal() {
       {open.length > 0 && <p className="mb-2 font-mono text-xs text-warn">{open.length} trade(s) still open on the desk.</p>}
       <Panel title="History & autopsy">
         <div className="overflow-x-auto">
-          <table className="w-full font-mono text-xs">
+                   <table className="w-full font-mono text-xs">
             <thead className="text-left text-muted-foreground">
-              <tr>{["Opened", "Setup", "Dir", "Entry", "SL", "T1", "T2", "Exit", "Pts", "R", "Hold", "Result", "Autopsy"].map((h) => <th key={h} className="px-2 py-1 font-normal">{h}</th>)}</tr>
+              <tr>
+                {["Opened", "Grade", "Conf", "Setup", "Dir", "Entry", "SL", "T1", "T2", "Exit", "Pts", "R", "Hold", "Result", "Autopsy"].map((h) => (
+                  <th key={h} className="px-2 py-1 font-normal">{h}</th>
+                ))}
+              </tr>
             </thead>
             <tbody>
               {[...s.closed].reverse().map((t) => (
                 <tr key={t.id} className="border-t border-border align-top">
-                  <td className="px-2 py-1.5 whitespace-nowrap">{new Date(t.openedAt).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}{t.demo && <span className="ml-1 text-warn">demo</span>}</td>
+                  <td className="px-2 py-1.5 whitespace-nowrap">
+                    {new Date(t.openedAt).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}
+                    {t.demo && <span className="ml-1 text-warn">demo</span>}
+                  </td>
+                  <td className="px-2 py-1.5">
+                    <span className={cn("rounded px-1 py-0.5 text-[10px] font-bold", t.grade === "AAA" ? "bg-bull/20 text-bull" : "bg-primary/20 text-primary")}>
+                      {t.grade ?? "A+"}
+                    </span>
+                  </td>
+                  <td className="px-2 py-1.5 text-muted-foreground">{t.confidence ?? 65}%</td>
                   <td className="px-2 py-1.5">{t.setup}</td>
-                  <td className={cn("px-2 py-1.5", t.dir === "BUY" ? "text-bull" : "text-bear")}>{t.dir}</td>
-                  <td className="px-2 py-1.5">{t.entry}</td><td className="px-2 py-1.5">{t.initialSl}</td><td className="px-2 py-1.5">{t.t1}</td><td className="px-2 py-1.5">{t.t2}</td><td className="px-2 py-1.5">{t.exit}</td>
-                  <td className={cn("px-2 py-1.5", (t.points ?? 0) >= 0 ? "text-bull" : "text-bear")}>{(t.points ?? 0) >= 0 ? "+" : ""}{t.points}</td>
+                  <td className={cn("px-2 py-1.5 font-bold", t.dir === "BUY" ? "text-bull" : "text-bear")}>{t.dir}</td>
+                  <td className="px-2 py-1.5">{t.entry}</td>
+                  <td className="px-2 py-1.5">{t.initialSl}</td>
+                  <td className="px-2 py-1.5">{t.t1}</td>
+                  <td className="px-2 py-1.5">{t.t2}</td>
+                  <td className="px-2 py-1.5">{t.exit}</td>
+                  <td className={cn("px-2 py-1.5 font-bold", (t.points ?? 0) >= 0 ? "text-bull" : "text-bear")}>
+                    {(t.points ?? 0) >= 0 ? "+" : ""}{t.points}
+                  </td>
                   <td className="px-2 py-1.5">{t.rr}</td>
                   <td className="px-2 py-1.5">{Math.round(((t.closedAt ?? 0) - t.openedAt) / 60000)}m</td>
                   <td className={cn("px-2 py-1.5 font-bold", t.outcome === "WIN" ? "text-bull" : t.outcome === "LOSS" ? "text-bear" : "text-warn")}>{t.outcome}</td>
@@ -78,6 +97,7 @@ function Journal() {
               ))}
             </tbody>
           </table>
+
         </div>
       </Panel>
     </div>
