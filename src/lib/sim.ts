@@ -2,7 +2,7 @@
 export const M5 = 5 * 60 * 1000;
 export const M15 = 15 * 60 * 1000;
 
-export type Candle = { t: number; o: number; h: number; l: number; c: number; v: number; d: number };
+export type Candle = { t: number; o: number; h: number; l: number; c: number; v: number; d: number; oi?: number };
 export type Strike = {
   strike: number;
   ceOI: number;
@@ -11,6 +11,14 @@ export type Strike = {
   peChg: number;
   ceGamma: number;
   peGamma: number;
+  ceDelta?: number;
+  peDelta?: number;
+  ceTheta?: number;
+  peTheta?: number;
+  ceVega?: number;
+  peVega?: number;
+  ceIv?: number;
+  peIv?: number;
 };
 
 export function rng(seed: number) {
@@ -34,12 +42,13 @@ export function createSim(seed = 7, now = Date.now()) {
   let drift = 0;
   let regimeLeft = 0;
   let ticks = 0;
+  let futuresOi = 72000;
   const candles: Candle[] = [];
   const t0 = Math.floor(now / M5) * M5 - 120 * M5;
 
   const open = (t: number): Candle => {
     const p = Math.round(price);
-    return { t, o: p, h: p, l: p, c: p, v: 0, d: 0 };
+    return { t, o: p, h: p, l: p, c: p, v: 0, d: 0, oi: futuresOi };
   };
   const tick = (c: Candle) => {
     if (regimeLeft <= 0) {
@@ -61,6 +70,7 @@ export function createSim(seed = 7, now = Date.now()) {
     const c = open(t0 + i * M5);
     for (let k = 0; k < TICKS_PER_CANDLE; k++) tick(c);
     candles.push(c);
+    futuresOi = Math.max(1000, futuresOi + Math.round(drift * 45 + gauss() * 90));
     regimeLeft--;
   }
   candles.push(open(t0 + 120 * M5));
@@ -76,6 +86,7 @@ export function createSim(seed = 7, now = Date.now()) {
         ticks = 0;
         regimeLeft--;
         candles.push(open(candles[candles.length - 1]!.t + M5));
+        futuresOi = Math.max(1000, futuresOi + Math.round(drift * 45 + gauss() * 90));
         if (candles.length > 400) candles.shift();
       }
     },
@@ -108,6 +119,8 @@ export function createSim(seed = 7, now = Date.now()) {
           peChg: Math.round(peOI * (0.04 * drift + (cr() - 0.5) * 0.06)),
           ceGamma: gamma,
           peGamma: gamma * (0.9 + cr() * 0.2),
+          ceDelta: 1 / (1 + Math.exp((k - spot) / 90)),
+          peDelta: -1 / (1 + Math.exp((spot - k) / 90)),
         });
       }
       return rows;
