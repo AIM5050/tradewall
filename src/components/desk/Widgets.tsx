@@ -1,6 +1,6 @@
 import { cn } from "@/lib/utils";
 import type { Evaluation, Trade } from "@/lib/engine";
-import { Check, X } from "lucide-react";
+import { Check, X, ShieldAlert, Zap } from "lucide-react";
 
 export function Panel({ title, right, children, className }: { title: string; right?: React.ReactNode; children: React.ReactNode; className?: string }) {
   return (
@@ -20,34 +20,73 @@ function Tick({ ok }: { ok: boolean }) {
 
 export function TierPanel({ ev }: { ev: Evaluation }) {
   const b = ev.bias;
+  const bestCandidate = ev.candidates?.[0];
+
   return (
     <div className="grid gap-3 md:grid-cols-3">
-      <Panel title="Tier 1 · Macro bias" right={<Tick ok={ev.checks.bias} />}>
+      {/* Tier 1: Macro & Greek Regime */}
+      <Panel
+        title="Tier 1 · Macro & Greeks"
+        right={
+          <span className={cn("rounded px-1.5 py-0.5 text-[10px] font-mono font-bold", b.dir === "BULL" ? "bg-bull/20 text-bull" : b.dir === "BEAR" ? "bg-bear/20 text-bear" : "bg-muted text-muted-foreground")}>
+            {ev.regime}
+          </span>
+        }
+      >
         <div className={cn("font-mono text-2xl font-bold", b.dir === "BULL" ? "text-bull" : b.dir === "BEAR" ? "text-bear" : "text-muted-foreground")}>
           {b.dir} <span className="text-xs text-muted-foreground">score {b.score > 0 ? "+" : ""}{b.score}</span>
         </div>
         <ul className="mt-2 space-y-1 text-xs text-muted-foreground">
           {b.reasons.map((r) => <li key={r}>• {r}</li>)}
-          <li className="text-foreground/80">• {b.regime}</li>
+          <li className="font-mono text-[11px] text-foreground/80">
+            • Futures: {ev.futuresParticipation} {ev.volumeRatio ? `(vol ${ev.volumeRatio.toFixed(1)}x)` : ""}
+          </li>
         </ul>
       </Panel>
-      <Panel title="Tier 2 · Location" right={<Tick ok={ev.checks.location} />}>
-        <div className="font-mono text-sm">{ev.loc.ok ? <span className="text-bull">IN ZONE · {ev.loc.label}</span> : <span className="text-muted-foreground">No man's land</span>}</div>
-        <ul className="mt-2 space-y-1 font-mono text-xs text-muted-foreground">
-          <li>Call Wall {ev.analysis.callWall} · Δ {ev.price - ev.analysis.callWall}</li>
-          <li>Put Wall {ev.analysis.putWall} · Δ {ev.price - ev.analysis.putWall}</li>
-          <li>15m FVGs: {ev.fvgs.length ? ev.fvgs.map((f) => `${f.kind[0]} ${Math.round(f.low)}–${Math.round(f.high)}`).join(", ") : "none"}</li>
-          <li>Zone rule: ±20 pts of wall or inside FVG</li>
-        </ul>
-      </Panel>
-      <Panel title="Tier 3 · 5m trigger" right={<Tick ok={ev.checks.trigger && ev.checks.cvd} />}>
+
+      {/* Tier 2: Delta-Weighted Walls & Location */}
+      <Panel title="Tier 2 · Delta Walls & FVGs" right={<Tick ok={ev.checks.location} />}>
         <div className="font-mono text-sm">
-          {ev.trigger ? <span className={ev.trigger.dir === "BULL" ? "text-bull" : "text-bear"}>{ev.trigger.type} {ev.trigger.dir} through {ev.trigger.level}</span> : <span className="text-muted-foreground">No CHoCH/BOS on last close</span>}
+          {ev.loc.ok ? <span className="text-bull">IN ZONE · {ev.loc.label}</span> : <span className="text-muted-foreground">No man's land</span>}
         </div>
         <ul className="mt-2 space-y-1 font-mono text-xs text-muted-foreground">
-          <li className="flex items-center gap-1"><Tick ok={ev.checks.trigger} /> Structure aligned with bias</li>
-          <li className="flex items-center gap-1"><Tick ok={ev.checks.cvd} /> CVD slope {ev.cvdSlope >= 0 ? "+" : ""}{Math.round(ev.cvdSlope)}</li>
-          <li>Last structure: {ev.ms.trend ?? "—"}</li>
+          <li>Call Wall {ev.analysis.callWall} {ev.analysis.deltaWeightedWalls && "· Δ-weighted"} (Δ {ev.price - ev.analysis.callWall})</li>
+          <li>Put Wall {ev.analysis.putWall} {ev.analysis.deltaWeightedWalls && "· Δ-weighted"} (Δ {ev.price - ev.analysis.putWall})</li>
+          <li>15m FVGs: {ev.fvgs.length ? ev.fvgs.map((f) => `${f.kind[0]} ${Math.round(f.low)}–${Math.round(f.high)}`).join(", ") : "none"}</li>
+          {ev.wallsOverlap && <li className="text-warn font-bold">⚠️ Call & Put Walls overlap (Compression Pin)</li>}
+        </ul>
+      </Panel>
+
+      {/* Tier 3: Trigger & Execution Candidate */}
+      <Panel
+        title="Tier 3 · Setup Quality"
+        right={
+          bestCandidate ? (
+            <span className={cn("rounded px-1.5 py-0.5 text-[10px] font-mono font-bold", bestCandidate.grade === "AAA" ? "bg-bull/20 text-bull" : "bg-primary/20 text-primary")}>
+              {bestCandidate.grade} ({bestCandidate.score}%)
+            </span>
+          ) : <Tick ok={ev.checks.trigger && ev.checks.cvd} />
+        }
+      >
+        <div className="font-mono text-sm">
+          {ev.trigger ? (
+            <span className={ev.trigger.dir === "BULL" ? "text-bull" : "text-bear"}>
+              {ev.trigger.type} {ev.trigger.dir} through {ev.trigger.level}
+            </span>
+          ) : (
+            <span className="text-muted-foreground">Scanning 5m close...</span>
+          )}
+        </div>
+        <ul className="mt-2 space-y-1 font-mono text-xs text-muted-foreground">
+          <li className="flex items-center gap-1">
+            <Tick ok={ev.checks.trigger} /> Aligned 5m Structure
+          </li>
+          <li className="flex items-center gap-1">
+            <Tick ok={ev.checks.cvd} /> CVD slope {ev.cvdSlope >= 0 ? "+" : ""}{Math.round(ev.cvdSlope)}
+          </li>
+          {bestCandidate?.evidence?.[0] && (
+            <li className="text-[11px] text-foreground/80">⚡ {bestCandidate.evidence[0]}</li>
+          )}
         </ul>
       </Panel>
     </div>
@@ -58,6 +97,7 @@ export function WallMap({ ev }: { ev: Evaluation }) {
   const rows = ev.analysis.rows.filter((r) => Math.abs(r.strike - ev.price) <= 350);
   const maxOI = Math.max(1, ...rows.map((r) => Math.max(r.ceOI, r.peOI)));
   const maxG = Math.max(1e-9, ...rows.map((r) => Math.abs(r.gex)));
+
   return (
     <div>
       <div className="mb-2 grid grid-cols-3 gap-2 font-mono text-xs">
@@ -98,7 +138,7 @@ export function Stat({ k, v, tone }: { k: string; v: string; tone?: "bull" | "be
 }
 
 export function TradeMonitor({ trade, price }: { trade: Trade | null; price: number }) {
-  if (!trade) return <p className="text-sm text-muted-foreground">No active trade. Engine is scanning every closed 5m candle for a 3-tier confluence.</p>;
+  if (!trade) return <p className="text-sm text-muted-foreground">No active trade. Engine is scanning every closed 5m candle for high-probability setups.</p>;
   const bull = trade.dir === "BUY";
   const sign = bull ? 1 : -1;
   const pts = (price - trade.entry) * sign;
@@ -112,13 +152,34 @@ export function TradeMonitor({ trade, price }: { trade: Trade | null; price: num
     { p: trade.t1, l: "T1", c: "bg-bull/70" },
     { p: trade.t2, l: "T2", c: "bg-bull" },
   ];
+
   return (
     <div className="space-y-3">
       <div className="flex items-baseline justify-between font-mono">
-        <span className={cn("text-lg font-bold", bull ? "text-bull" : "text-bear")}>{trade.dir} @ {trade.entry}</span>
+        <div className="flex items-center gap-2">
+          <span className={cn("text-lg font-bold", bull ? "text-bull" : "text-bear")}>{trade.dir} @ {trade.entry}</span>
+          {trade.grade && (
+            <span className={cn("rounded px-1.5 py-0.5 text-[10px] font-bold", trade.grade === "AAA" ? "bg-bull/20 text-bull" : "bg-primary/20 text-primary")}>
+              {trade.grade}
+            </span>
+          )}
+          {trade.confidence && <span className="text-xs text-muted-foreground font-normal">{trade.confidence}% conf</span>}
+        </div>
         <span className={cn("text-lg font-bold", pts >= 0 ? "text-bull" : "text-bear")}>{pts >= 0 ? "+" : ""}{pts.toFixed(0)} pts · {(pts / trade.risk).toFixed(2)}R</span>
       </div>
+
       <div className="text-xs text-muted-foreground">{trade.setup}{trade.t1Hit && " · T1 booked, runner live"}</div>
+
+      {trade.evidence && trade.evidence.length > 0 && (
+        <div className="flex flex-wrap gap-1">
+          {trade.evidence.map((e, idx) => (
+            <span key={idx} className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+              {e}
+            </span>
+          ))}
+        </div>
+      )}
+
       <div className="relative mt-6 mb-6 h-2 rounded-full bg-muted">
         <div className="absolute top-0 h-full rounded-full bg-gradient-to-r from-bear/40 via-primary/40 to-bull/40" style={{ left: 0, right: 0 }} />
         {marks.map((m) => (
@@ -130,6 +191,7 @@ export function TradeMonitor({ trade, price }: { trade: Trade | null; price: num
         ))}
         <div className="absolute -top-1.5 h-5 w-5 -translate-x-1/2 rounded-full border-2 border-background bg-foreground shadow" style={{ left: pos(price) }} />
       </div>
+
       <div className="max-h-56 space-y-1 overflow-y-auto pr-1">
         {[...trade.log].reverse().map((l, i) => (
           <div key={i} className={cn("rounded border-l-2 bg-background/40 px-2 py-1 text-xs", l.kind === "success" && "border-bull", l.kind === "warn" && "border-warn", l.kind === "danger" && "border-bear", l.kind === "info" && "border-primary")}>
