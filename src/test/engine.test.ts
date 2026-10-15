@@ -25,7 +25,7 @@ describe("Trade card levels", () => {
 
 describe("Trade outcome", () => {
   it("books 50% at T1 and scores a breakeven runner as a win", () => {
-    const tr = { ...openTrade({ dir: "BUY", entry: 5860, sl: 5860, t1: 5878, t2: 5950, risk: 12, setup: "x" }, 0), t1Hit: true };
+    const tr = { ...openTrade({ dir: "BUY", entry: 5860, sl: 5860, t1: 5878, t2: 5950, risk: 12, setup: "x", setupType: "STRUCTURE_CONTINUATION", confidence: 72, grade: "A+", evidence: [] }, 0), t1Hit: true };
     const c = closeTrade(tr, 5860, 60000, "BE");
     expect(c.points).toBe(9);
     expect(c.outcome).toBe("WIN");

@@ -50,7 +50,19 @@ function seedJournal(): Trade[] {
   ];
   const setups = ["5m CHoCH ↑ @ Put Wall 5850", "5m BOS ↓ @ Call Wall 6050", "5m BOS ↑ @ 15m BULL FVG", "5m CHoCH ↓ @ 15m BEAR FVG"];
   return rows.map(([dir, entry, sl, t1, t2, exit, t1Hit], i) => {
-    const sig: Signal = { dir: dir as "BUY" | "SELL", entry, sl, t1, t2, risk: Math.abs(entry - sl), setup: setups[(dir === "BUY" ? 0 : 1) + (i % 2) * 2]! };
+    const sig: Signal = {
+      dir: dir as "BUY" | "SELL",
+      entry,
+      sl,
+      t1,
+      t2,
+      risk: Math.abs(entry - sl),
+      setup: setups[(dir === "BUY" ? 0 : 1) + (i % 2) * 2]!,
+      setupType: "STRUCTURE_CONTINUATION",
+      confidence: 72,
+      grade: "A+",
+      evidence: ["Demo journal example"],
+    };
     const opened = now - (rows.length - i) * 86400000 * 0.8;
     const tr = { ...openTrade(sig, opened), t1Hit, demo: true, sl: t1Hit ? entry : sl };
     return closeTrade(tr, exit, opened + (25 + i * 9) * 60000, exit === sl ? "Structural stop loss hit" : t1Hit && exit === entry ? "Breakeven stop hit" : "Target reached");
