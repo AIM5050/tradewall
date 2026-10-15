@@ -47,7 +47,7 @@ export const dhanCall = createServerFn({ method: "POST" })
           exchangeSegment: "MCX_COMM",
           instrument: "FUTCOM",
           interval: "5",
-          oi: false,
+          oi: true,
           fromDate: istString(new Date(now.getTime() - 4 * 86400000)),
           toDate: istString(now),
         });
@@ -55,7 +55,8 @@ export const dhanCall = createServerFn({ method: "POST" })
           const o = j.open[i], h = j.high[i], l = j.low[i], c = j.close[i], v = j.volume[i] ?? 0;
           // Approximate per-candle delta (Dhan has no tick-level CVD in REST)
           const d = Math.round((v * (c - o)) / Math.max(1, h - l));
-          return { t: ts * 1000, o, h, l, c, v, d };
+          const openInterest = j.open_interest?.[i] ?? j.oi?.[i] ?? j.openInterest?.[i];
+          return { t: ts * 1000, o, h, l, c, v, d, ...(Number.isFinite(openInterest) ? { oi: Number(openInterest) } : {}) };
         });
         return { candles };
       }
@@ -76,14 +77,24 @@ export const dhanCall = createServerFn({ method: "POST" })
         const chain: Strike[] = Object.entries(oc).map(([k, v]) => {
           const x = v as { ce?: any; pe?: any };
           const ceOI = x.ce?.oi ?? 0, peOI = x.pe?.oi ?? 0;
+          const ceGreeks = x.ce?.greeks ?? {};
+          const peGreeks = x.pe?.greeks ?? {};
           return {
             strike: Math.round(Number(k)),
             ceOI,
             peOI,
             ceChg: ceOI - (x.ce?.previous_oi ?? ceOI),
             peChg: peOI - (x.pe?.previous_oi ?? peOI),
-            ceGamma: x.ce?.greeks?.gamma ?? 0,
-            peGamma: x.pe?.greeks?.gamma ?? 0,
+            ceGamma: ceGreeks.gamma ?? 0,
+            peGamma: peGreeks.gamma ?? 0,
+            ceDelta: ceGreeks.delta,
+            peDelta: peGreeks.delta,
+            ceTheta: ceGreeks.theta,
+            peTheta: peGreeks.theta,
+            ceVega: ceGreeks.vega,
+            peVega: peGreeks.vega,
+            ceIv: x.ce?.implied_volatility ?? x.ce?.iv ?? ceGreeks.iv,
+            peIv: x.pe?.implied_volatility ?? x.pe?.iv ?? peGreeks.iv,
           };
         });
         chain.sort((a, b) => a.strike - b.strike);

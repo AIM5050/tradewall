@@ -15,6 +15,11 @@ export type ChainAnalysis = {
   maxPain: number;
   oiShift: number;
   pcr: number;
+  oiCallWall: number;
+  oiPutWall: number;
+  deltaWeightedWalls: boolean;
+  callWallOiChange: number;
+  putWallOiChange: number;
 };
 export type FVG = { t: number; low: number; high: number; kind: "BULL" | "BEAR" };
 export type Swing = { i: number; t: number; price: number; kind: "H" | "L" };
@@ -22,14 +27,22 @@ export type StructEvent = { i: number; t: number; dir: "BULL" | "BEAR"; type: "B
 
 export function analyzeChain(chain: Strike[], spot: number, lot = 100): ChainAnalysis {
   if (!chain.length)
-    return { rows: [], netGex: 0, callWall: spot, putWall: spot, maxPain: spot, oiShift: 0, pcr: 1 };
+    return { rows: [], netGex: 0, callWall: spot, putWall: spot, maxPain: spot, oiShift: 0, pcr: 1, oiCallWall: spot, oiPutWall: spot, deltaWeightedWalls: false, callWallOiChange: 0, putWallOiChange: 0 };
   const rows = chain.map((s) => ({
     ...s,
     gex: ((s.ceGamma * s.ceOI - s.peGamma * s.peOI) * spot * spot * 0.01 * lot) / 1e7,
   }));
   const netGex = rows.reduce((a, r) => a + r.gex, 0);
-  const callWall = rows.reduce((b, r) => (r.ceOI > b.ceOI ? r : b), rows[0]!).strike;
-  const putWall = rows.reduce((b, r) => (r.peOI > b.peOI ? r : b), rows[0]!).strike;
+  const oiCallWall = rows.reduce((b, r) => (r.ceOI > b.ceOI ? r : b), rows[0]!).strike;
+  const oiPutWall = rows.reduce((b, r) => (r.peOI > b.peOI ? r : b), rows[0]!).strike;
+  const hasCallDelta = rows.some((r) => typeof r.ceDelta === "number" && Number.isFinite(r.ceDelta));
+  const hasPutDelta = rows.some((r) => typeof r.peDelta === "number" && Number.isFinite(r.peDelta));
+  const callWall = hasCallDelta
+    ? rows.reduce((best, row) => row.ceOI * Math.abs(row.ceDelta ?? 0) > best.ceOI * Math.abs(best.ceDelta ?? 0) ? row : best, rows[0]!).strike
+    : oiCallWall;
+  const putWall = hasPutDelta
+    ? rows.reduce((best, row) => row.peOI * Math.abs(row.peDelta ?? 0) > best.peOI * Math.abs(best.peDelta ?? 0) ? row : best, rows[0]!).strike
+    : oiPutWall;
   let maxPain = rows[0]!.strike;
   let best = Infinity;
   for (const k of rows) {
@@ -44,7 +57,9 @@ export function analyzeChain(chain: Strike[], spot: number, lot = 100): ChainAna
   }
   const oiShift = rows.reduce((a, r) => a + r.peChg - r.ceChg, 0);
   const pcr = rows.reduce((a, r) => a + r.peOI, 0) / Math.max(1, rows.reduce((a, r) => a + r.ceOI, 0));
-  return { rows, netGex, callWall, putWall, maxPain, oiShift, pcr };
+  const callWallOiChange = rows.filter((r) => Math.abs(r.strike - callWall) <= 50).reduce((sum, r) => sum + r.ceChg, 0);
+  const putWallOiChange = rows.filter((r) => Math.abs(r.strike - putWall) <= 50).reduce((sum, r) => sum + r.peChg, 0);
+  return { rows, netGex, callWall, putWall, maxPain, oiShift, pcr, oiCallWall, oiPutWall, deltaWeightedWalls: hasCallDelta && hasPutDelta, callWallOiChange, putWallOiChange };
 }
 
 export function macroBias(a: ChainAnalysis, spot: number) {
@@ -187,7 +202,14 @@ export type Signal = {
   t2: number;
   risk: number;
   setup: string;
+  setupType: SetupType;
+  confidence: number;
+  grade: "A+" | "AAA";
+  evidence: string[];
 };
+
+export type SetupType = "CALL_WALL_BREAKOUT" | "PUT_WALL_BREAKDOWN" | "CALL_WALL_RETEST" | "PUT_WALL_RETEST" | "CALL_WALL_REJECTION" | "PUT_WALL_REJECTION" | "FVG_CONTINUATION" | "STRUCTURE_CONTINUATION";
+export type SetupCandidate = { setupType: SetupType; dir: "BUY" | "SELL"; score: number; grade: "WATCH" | "A" | "A+" | "AAA"; qualifies: boolean; evidence: string[]; blockers: string[] };
 
 export function buildSignal(
   dir: "BUY" | "SELL",
@@ -196,6 +218,7 @@ export function buildSignal(
   fvgs: FVG[],
   a: Pick<ChainAnalysis, "callWall" | "putWall" | "maxPain">,
   setup: string,
+  metadata: Partial<Pick<Signal, "setupType" | "confidence" | "grade" | "evidence">> = {},
 ): Signal | null {
   const bull = dir === "BUY";
   const pivot = [...swings].reverse().find((s) => (bull ? s.kind === "L" && s.price < entry : s.kind === "H" && s.price > entry));
@@ -213,7 +236,19 @@ export function buildSignal(
   const opposing = bull ? a.callWall : a.putWall;
   const t2 =
     (a.maxPain - t1) * sign > risk * 0.5 ? a.maxPain : (opposing - t1) * sign > 0 ? opposing : entry + sign * 3 * risk;
-  return { dir, entry, sl, t1: Math.round(t1), t2: Math.round(t2), risk, setup };
+  return {
+    dir,
+    entry,
+    sl,
+    t1: Math.round(t1),
+    t2: Math.round(t2),
+    risk,
+    setup,
+    setupType: metadata.setupType ?? "STRUCTURE_CONTINUATION",
+    confidence: metadata.confidence ?? 65,
+    grade: metadata.grade ?? "A+",
+    evidence: metadata.evidence ?? [],
+  };
 }
 
 export function evaluate(closed: Candle[], chain: Strike[]) {
@@ -224,27 +259,109 @@ export function evaluate(closed: Candle[], chain: Strike[]) {
   const fvgs = findFVGs(to15m(closed));
   const loc = locationFilter(price, analysis, fvgs);
   const ms = marketStructure(closed);
-  const trigger = ms.events.find((e) => e.i === closed.length - 1) ?? null;
+  const recentEvents = ms.events.filter((e) => e.i >= Math.max(0, closed.length - 3));
+  const trigger = recentEvents.at(-1) ?? null;
   const cvd = cvdSeries(closed);
   const cvdSlope = slope(cvd);
+  const previous = closed.at(-2) ?? last;
+  const priorVolumes = closed.slice(-21, -1).map((c) => c.v).filter((v) => v > 0);
+  const averageVolume = priorVolumes.length ? priorVolumes.reduce((sum, v) => sum + v, 0) / priorVolumes.length : 0;
+  const volumeRatio = averageVolume > 0 ? last.v / averageVolume : 1;
+  const volumeExpansion = volumeRatio >= 1.25;
+  const previousOiCandle = [...closed.slice(0, -1)].reverse().find((c) => typeof c.oi === "number" && Number.isFinite(c.oi));
+  const currentOi = typeof last.oi === "number" && Number.isFinite(last.oi) ? last.oi : null;
+  const futuresOiChange = currentOi != null && previousOiCandle?.oi != null ? currentOi - previousOiCandle.oi : null;
+  const futuresPriceChange = last.c - previous.c;
+  const futuresParticipation = futuresOiChange == null ? "UNAVAILABLE" as const
+    : futuresOiChange > 0 && futuresPriceChange > 0 ? "LONG_BUILDUP" as const
+    : futuresOiChange > 0 && futuresPriceChange < 0 ? "SHORT_BUILDUP" as const
+    : futuresOiChange < 0 && futuresPriceChange > 0 ? "SHORT_COVERING" as const
+    : futuresOiChange < 0 && futuresPriceChange < 0 ? "LONG_UNWINDING" as const
+    : "FLAT" as const;
+  const oiSupports = (dir: "BUY" | "SELL") => dir === "BUY"
+    ? futuresParticipation === "LONG_BUILDUP" || futuresParticipation === "SHORT_COVERING"
+    : futuresParticipation === "SHORT_BUILDUP" || futuresParticipation === "LONG_UNWINDING";
+  const callDelta = cvdSlope > 0;
+  const bearDelta = cvdSlope < 0;
+  const hasRecentStructure = (dir: "BUY" | "SELL") => recentEvents.some((e) => e.dir === (dir === "BUY" ? "BULL" : "BEAR"));
+  const crossedCallWall = closed.slice(-6).some((c, i, a) => {
+    const before = i === 0 ? closed[Math.max(0, closed.length - 7)] : a[i - 1];
+    return before != null && before.c <= analysis.callWall && c.c > analysis.callWall;
+  });
+  const crossedPutWall = closed.slice(-6).some((c, i, a) => {
+    const before = i === 0 ? closed[Math.max(0, closed.length - 7)] : a[i - 1];
+    return before != null && before.c >= analysis.putWall && c.c < analysis.putWall;
+  });
+  const bullBreakout = last.c > analysis.callWall && (crossedCallWall || hasRecentStructure("BUY"));
+  const bearBreakdown = last.c < analysis.putWall && (crossedPutWall || hasRecentStructure("SELL"));
+  const bullRetest = !bullBreakout && last.c > analysis.callWall && last.l <= analysis.callWall + 5 && closed.slice(-7, -1).some((c) => c.c > analysis.callWall);
+  const bearRetest = !bearBreakdown && last.c < analysis.putWall && last.h >= analysis.putWall - 5 && closed.slice(-7, -1).some((c) => c.c < analysis.putWall);
+  const nearCall = Math.abs(last.c - analysis.callWall) <= WALL_ZONE;
+  const nearPut = Math.abs(last.c - analysis.putWall) <= WALL_ZONE;
+  const callRejection = last.h >= analysis.callWall && last.c < analysis.callWall && last.c < last.o;
+  const putRejection = last.l <= analysis.putWall && last.c > analysis.putWall && last.c > last.o;
+  const wallsOverlap = Math.abs(analysis.callWall - analysis.putWall) <= 50;
+  const candidates: SetupCandidate[] = [];
+  const addCandidate = (setupType: SetupType, dir: "BUY" | "SELL", score: number, evidence: string[], blockers: string[]) => {
+    const adjusted = Math.max(0, Math.min(100, score));
+    const required = setupType === "CALL_WALL_BREAKOUT" || setupType === "PUT_WALL_BREAKDOWN" ? 70 : 72;
+    const qualifies = adjusted >= required && hasRecentStructure(dir);
+    const hasAaaProof = futuresOiChange != null && oiSupports(dir) && (dir === "BUY" ? analysis.callWallOiChange < 0 : analysis.putWallOiChange < 0) && volumeExpansion;
+    const grade = adjusted >= 85 && hasAaaProof ? "AAA" : adjusted >= required ? "A+" : adjusted >= 60 ? "A" : "WATCH";
+    candidates.push({ setupType, dir, score: adjusted, grade, qualifies, evidence, blockers: [...blockers, ...(!hasRecentStructure(dir) ? ["No recent aligned 5m swing break"] : []), ...(adjusted < required ? [`Rule score below ${required}/100`] : [])] });
+  };
+  const advisory = (dir: "BUY" | "SELL") => bias.dir === "NEUTRAL" ? 0 : bias.dir === (dir === "BUY" ? "BULL" : "BEAR") ? 5 : -5;
+  const gexBreakoutBonus = analysis.netGex < 0 ? 5 : 0;
+  const wallDataBonus = analysis.deltaWeightedWalls ? 5 : 0;
+  if (bullBreakout) {
+    addCandidate("CALL_WALL_BREAKOUT", "BUY", 20 + (hasRecentStructure("BUY") ? 20 : 0) + (callDelta ? 15 : 0) + (volumeExpansion ? 10 : 0) + (oiSupports("BUY") ? 15 : 0) + (analysis.callWallOiChange < 0 ? 10 : 0) + gexBreakoutBonus + advisory("BUY") + wallDataBonus,
+      ["Closed above delta-weighted Call Wall", ...(hasRecentStructure("BUY") ? ["Recent bullish 5m CHoCH/BOS"] : []), ...(callDelta ? ["CVD proxy rising"] : []), ...(volumeExpansion ? [`Futures volume ${volumeRatio.toFixed(2)}× its recent average`] : []), ...(oiSupports("BUY") ? [`Futures OI confirms ${futuresParticipation.toLowerCase().replaceAll("_", " ")}`] : []), ...(analysis.callWallOiChange < 0 ? ["Call OI falling near the breached wall"] : []), ...(gexBreakoutBonus ? ["Negative net GEX can amplify directional moves"] : [])],
+      [...(futuresOiChange == null ? ["Futures OI confirmation unavailable"] : !oiSupports("BUY") ? ["Futures OI does not confirm bullish participation"] : []), ...(analysis.callWallOiChange >= 0 ? ["Call OI reduction not observed at the wall"] : []), ...(!volumeExpansion ? ["No futures-volume expansion"] : [])]);
+  }
+  if (bearBreakdown) {
+    addCandidate("PUT_WALL_BREAKDOWN", "SELL", 20 + (hasRecentStructure("SELL") ? 20 : 0) + (bearDelta ? 15 : 0) + (volumeExpansion ? 10 : 0) + (oiSupports("SELL") ? 15 : 0) + (analysis.putWallOiChange < 0 ? 10 : 0) + gexBreakoutBonus + advisory("SELL") + wallDataBonus,
+      ["Closed below delta-weighted Put Wall", ...(hasRecentStructure("SELL") ? ["Recent bearish 5m CHoCH/BOS"] : []), ...(bearDelta ? ["CVD proxy falling"] : []), ...(volumeExpansion ? [`Futures volume ${volumeRatio.toFixed(2)}× its recent average`] : []), ...(oiSupports("SELL") ? [`Futures OI confirms ${futuresParticipation.toLowerCase().replaceAll("_", " ")}`] : []), ...(analysis.putWallOiChange < 0 ? ["Put OI falling near the breached wall"] : []), ...(gexBreakoutBonus ? ["Negative net GEX can amplify directional moves"] : [])],
+      [...(futuresOiChange == null ? ["Futures OI confirmation unavailable"] : !oiSupports("SELL") ? ["Futures OI does not confirm bearish participation"] : []), ...(analysis.putWallOiChange >= 0 ? ["Put OI reduction not observed at the wall"] : []), ...(!volumeExpansion ? ["No futures-volume expansion"] : [])]);
+  }
+  if (bullRetest) addCandidate("CALL_WALL_RETEST", "BUY", 18 + (hasRecentStructure("BUY") ? 20 : 0) + (callDelta ? 15 : 0) + (volumeExpansion ? 8 : 0) + (oiSupports("BUY") ? 15 : 0) + (analysis.callWallOiChange < 0 ? 8 : 0) + gexBreakoutBonus + advisory("BUY") + wallDataBonus,
+    ["Price retested and held above the Call Wall", ...(hasRecentStructure("BUY") ? ["Recent bullish 5m structure"] : []), ...(callDelta ? ["CVD proxy rising"] : []), ...(oiSupports("BUY") ? [`Futures OI: ${futuresParticipation.toLowerCase().replaceAll("_", " ")}`] : [])], futuresOiChange == null ? ["Futures OI unavailable"] : []);
+  if (bearRetest) addCandidate("PUT_WALL_RETEST", "SELL", 18 + (hasRecentStructure("SELL") ? 20 : 0) + (bearDelta ? 15 : 0) + (volumeExpansion ? 8 : 0) + (oiSupports("SELL") ? 15 : 0) + (analysis.putWallOiChange < 0 ? 8 : 0) + gexBreakoutBonus + advisory("SELL") + wallDataBonus,
+    ["Price retested and held below the Put Wall", ...(hasRecentStructure("SELL") ? ["Recent bearish 5m structure"] : []), ...(bearDelta ? ["CVD proxy falling"] : []), ...(oiSupports("SELL") ? [`Futures OI: ${futuresParticipation.toLowerCase().replaceAll("_", " ")}`] : [])], futuresOiChange == null ? ["Futures OI unavailable"] : []);
+  if (nearCall && callRejection) addCandidate("CALL_WALL_REJECTION", "SELL", 15 + 15 + (hasRecentStructure("SELL") ? 20 : 0) + (bearDelta ? 15 : 0) + (volumeExpansion ? 10 : 0) + (oiSupports("SELL") ? 10 : 0) + advisory("SELL") + wallDataBonus,
+    ["Price rejected the Call Wall and closed back below", ...(hasRecentStructure("SELL") ? ["Recent bearish 5m structure"] : []), ...(bearDelta ? ["CVD proxy falling"] : [])], futuresOiChange == null ? ["Futures OI unavailable"] : []);
+  if (nearPut && putRejection) addCandidate("PUT_WALL_REJECTION", "BUY", 15 + 15 + (hasRecentStructure("BUY") ? 20 : 0) + (callDelta ? 15 : 0) + (volumeExpansion ? 10 : 0) + (oiSupports("BUY") ? 10 : 0) + advisory("BUY") + wallDataBonus,
+    ["Price rejected the Put Wall and closed back above", ...(hasRecentStructure("BUY") ? ["Recent bullish 5m structure"] : []), ...(callDelta ? ["CVD proxy rising"] : [])], futuresOiChange == null ? ["Futures OI unavailable"] : []);
+  const directionEvent = [...recentEvents].reverse().find((e) => (e.dir === "BULL" && callDelta) || (e.dir === "BEAR" && bearDelta));
+  if (directionEvent && loc.inside.some((f) => f.kind === directionEvent.dir)) {
+    const dir = directionEvent.dir === "BULL" ? "BUY" : "SELL";
+    const cvdAligned = dir === "BUY" ? callDelta : bearDelta;
+    addCandidate("FVG_CONTINUATION", dir, 12 + 20 + (cvdAligned ? 15 : 0) + (volumeExpansion ? 10 : 0) + (oiSupports(dir) ? 10 : 0) + advisory(dir) + wallDataBonus,
+      [`Price is inside a ${directionEvent.dir} 15m FVG`, `Recent ${directionEvent.dir.toLowerCase()} 5m CHoCH/BOS`, ...(cvdAligned ? ["CVD proxy aligned"] : []), ...(oiSupports(dir) ? [`Futures OI: ${futuresParticipation.toLowerCase().replaceAll("_", " ")}`] : [])], futuresOiChange == null ? ["Futures OI unavailable"] : []);
+  }
+  if (directionEvent && loc.ok && !bullBreakout && !bearBreakdown && !bullRetest && !bearRetest && !callRejection && !putRejection) {
+    const dir = directionEvent.dir === "BULL" ? "BUY" : "SELL";
+    addCandidate("STRUCTURE_CONTINUATION", dir, 12 + 20 + 15 + (volumeExpansion ? 10 : 0) + (oiSupports(dir) ? 10 : 0) + advisory(dir) + wallDataBonus,
+      [`Recent ${directionEvent.dir.toLowerCase()} 5m CHoCH/BOS`, `At a wall/FVG location: ${loc.label}`, "CVD proxy aligned with structure", ...(oiSupports(dir) ? [`Futures OI: ${futuresParticipation.toLowerCase().replaceAll("_", " ")}`] : [])], futuresOiChange == null ? ["Futures OI unavailable"] : []);
+  }
+  candidates.sort((a, b) => b.score - a.score);
+  const bestCandidate = candidates.find((candidate) => candidate.qualifies && candidate.score >= 70);
+  let signal: Signal | null = null;
+  if (bestCandidate) {
+    const grade = bestCandidate.grade === "AAA" ? "AAA" : "A+";
+    signal = buildSignal(bestCandidate.dir, price, ms.swings, fvgs, analysis,
+      `${bestCandidate.setupType.replaceAll("_", " ")} · ${bestCandidate.grade} confluence`,
+      { setupType: bestCandidate.setupType, confidence: bestCandidate.score, grade, evidence: bestCandidate.evidence });
+  }
+  const regime = wallsOverlap ? "WALL_COMPRESSION" as const : bullBreakout ? "CALL_WALL_BREAKOUT" as const : bearBreakdown ? "PUT_WALL_BREAKDOWN" as const : ms.trend ? "TRENDING" as const : "RANGE" as const;
   const checks = {
     bias: bias.dir !== "NEUTRAL",
     location: loc.ok,
-    trigger: !!trigger && trigger.dir === bias.dir,
-    cvd: bias.dir === "BULL" ? cvdSlope > 0 : bias.dir === "BEAR" ? cvdSlope < 0 : false,
+    trigger: !!trigger,
+    cvd: cvdSlope !== 0,
+    hedging: futuresOiChange != null && (oiSupports("BUY") || oiSupports("SELL")),
+    volume: volumeExpansion,
   };
-  let signal: Signal | null = null;
-  if (checks.bias && checks.location && checks.trigger && checks.cvd && trigger) {
-    signal = buildSignal(
-      bias.dir === "BULL" ? "BUY" : "SELL",
-      price,
-      ms.swings,
-      fvgs,
-      analysis,
-      `5m ${trigger.type} ${trigger.dir === "BULL" ? "↑" : "↓"} @ ${loc.label}`,
-    );
-  }
-  return { price, analysis, bias, fvgs, loc, ms, trigger, cvd, cvdSlope, checks, signal };
+  return { price, analysis, bias, fvgs, loc, ms, trigger, cvd, cvdSlope, checks, signal, candidates, regime, volumeRatio, futuresOiChange, futuresParticipation, wallsOverlap };
 }
 export type Evaluation = ReturnType<typeof evaluate>;
 
