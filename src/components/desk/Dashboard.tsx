@@ -117,9 +117,33 @@ export function Dashboard() {
 
 function SignalCard({ s }: { s: NonNullable<ReturnType<typeof evaluate>["signal"]> }) {
   return (
-    <div className="grid grid-cols-5 gap-2 font-mono text-sm">
-      <div className={s.dir === "BUY" ? "text-bull font-bold" : "text-bear font-bold"}>{s.dir}</div>
-      <div>Entry {s.entry}</div><div className="text-bear">SL {s.sl}</div><div className="text-bull">T1 {s.t1}</div><div className="text-bull">T2 {s.t2}</div>
+    <div className="space-y-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-sm">
+        <div className="flex items-center gap-2">
+          <span className={cn("text-base font-bold", s.dir === "BUY" ? "text-bull" : "text-bear")}>{s.dir}</span>
+          <span className={cn("rounded px-1.5 py-0.5 text-xs font-bold", s.grade === "AAA" ? "bg-bull/20 text-bull" : "bg-primary/20 text-primary")}>
+            {s.grade}
+          </span>
+          <span className="text-xs text-muted-foreground">{s.confidence}% conf</span>
+        </div>
+        <div className="flex gap-4">
+          <div>Entry <span className="font-bold">{s.entry}</span></div>
+          <div className="text-bear">SL {s.sl}</div>
+          <div className="text-bull">T1 {s.t1}</div>
+          <div className="text-bull">T2 {s.t2}</div>
+        </div>
+      </div>
+      <div className="text-xs text-muted-foreground">{s.setup}</div>
+      {s.evidence && s.evidence.length > 0 && (
+        <div className="flex flex-wrap gap-1">
+          {s.evidence.map((ev, i) => (
+            <span key={i} className="rounded bg-accent/70 px-1.5 py-0.5 font-mono text-[10px] text-accent-foreground">
+              ✓ {ev}
+            </span>
+          ))}
+        </div>
+      )}
     </div>
   );
 }
+
