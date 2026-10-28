@@ -1,5 +1,6 @@
 // 3-tier strategy engine + active trade monitor (pure functions).
 import { M15, type Candle, type Strike } from "./sim";
+import { DEFAULT_PROFILE, type InstrumentProfile } from "./instruments";
 
 export const WALL_ZONE = 20;
 export const T1_RR = 1.5;
@@ -25,7 +26,7 @@ export type FVG = { t: number; low: number; high: number; kind: "BULL" | "BEAR" 
 export type Swing = { i: number; t: number; price: number; kind: "H" | "L" };
 export type StructEvent = { i: number; t: number; dir: "BULL" | "BEAR"; type: "BOS" | "CHoCH"; level: number };
 
-export function analyzeChain(chain: Strike[], spot: number, lot = 100): ChainAnalysis {
+export function analyzeChain(chain: Strike[], spot: number, lot = 100, wallBand = 50): ChainAnalysis {
   if (!chain.length)
     return { rows: [], netGex: 0, callWall: spot, putWall: spot, maxPain: spot, oiShift: 0, pcr: 1, oiCallWall: spot, oiPutWall: spot, deltaWeightedWalls: false, callWallOiChange: 0, putWallOiChange: 0 };
   const rows = chain.map((s) => ({
@@ -57,12 +58,12 @@ export function analyzeChain(chain: Strike[], spot: number, lot = 100): ChainAna
   }
   const oiShift = rows.reduce((a, r) => a + r.peChg - r.ceChg, 0);
   const pcr = rows.reduce((a, r) => a + r.peOI, 0) / Math.max(1, rows.reduce((a, r) => a + r.ceOI, 0));
-  const callWallOiChange = rows.filter((r) => Math.abs(r.strike - callWall) <= 50).reduce((sum, r) => sum + r.ceChg, 0);
-  const putWallOiChange = rows.filter((r) => Math.abs(r.strike - putWall) <= 50).reduce((sum, r) => sum + r.peChg, 0);
+  const callWallOiChange = rows.filter((r) => Math.abs(r.strike - callWall) <= wallBand).reduce((sum, r) => sum + r.ceChg, 0);
+  const putWallOiChange = rows.filter((r) => Math.abs(r.strike - putWall) <= wallBand).reduce((sum, r) => sum + r.peChg, 0);
   return { rows, netGex, callWall, putWall, maxPain, oiShift, pcr, oiCallWall, oiPutWall, deltaWeightedWalls: hasCallDelta && hasPutDelta, callWallOiChange, putWallOiChange };
 }
 
-export function macroBias(a: ChainAnalysis, spot: number) {
+export function macroBias(a: ChainAnalysis, spot: number, band = 10) {
   const reasons: string[] = [];
   let score = 0;
   if (a.oiShift > 0) {
@@ -72,10 +73,10 @@ export function macroBias(a: ChainAnalysis, spot: number) {
     score--;
     reasons.push(`Call addition outpaces puts (${a.oiShift.toLocaleString()}) — supply building`);
   }
-  if (spot < a.maxPain - 10) {
+  if (spot < a.maxPain - band) {
     score++;
     reasons.push(`Below Max Pain ${a.maxPain} — upward gravitational pull`);
-  } else if (spot > a.maxPain + 10) {
+  } else if (spot > a.maxPain + band) {
     score--;
     reasons.push(`Above Max Pain ${a.maxPain} — downward pull`);
   }
@@ -183,12 +184,12 @@ export function slope(v: number[], n = 6) {
   return num / den;
 }
 
-export function locationFilter(price: number, a: Pick<ChainAnalysis, "callWall" | "putWall">, fvgs: FVG[]) {
+export function locationFilter(price: number, a: Pick<ChainAnalysis, "callWall" | "putWall">, fvgs: FVG[], zone = WALL_ZONE) {
   const walls = [
     { name: "Call Wall", level: a.callWall },
     { name: "Put Wall", level: a.putWall },
   ];
-  const near = walls.filter((w) => Math.abs(price - w.level) <= WALL_ZONE);
+  const near = walls.filter((w) => Math.abs(price - w.level) <= zone);
   const inside = fvgs.filter((f) => price >= f.low && price <= f.high);
   const label = near[0] ? `${near[0].name} ${near[0].level}` : inside[0] ? `15m ${inside[0].kind} FVG` : "";
   return { ok: near.length > 0 || inside.length > 0, near, inside, label };
@@ -206,6 +207,8 @@ export type Signal = {
   confidence: number;
   grade: "A+" | "AAA";
   evidence: string[];
+  instrument?: string;
+  slBuffer?: number;
 };
 
 export type SetupType = "CALL_WALL_BREAKOUT" | "PUT_WALL_BREAKDOWN" | "CALL_WALL_RETEST" | "PUT_WALL_RETEST" | "CALL_WALL_REJECTION" | "PUT_WALL_REJECTION" | "FVG_CONTINUATION" | "STRUCTURE_CONTINUATION";
@@ -218,14 +221,15 @@ export function buildSignal(
   fvgs: FVG[],
   a: Pick<ChainAnalysis, "callWall" | "putWall" | "maxPain">,
   setup: string,
-  metadata: Partial<Pick<Signal, "setupType" | "confidence" | "grade" | "evidence">> = {},
+  metadata: Partial<Pick<Signal, "setupType" | "confidence" | "grade" | "evidence" | "instrument">> = {},
+  limits: { slBuffer: number; minRisk: number; maxRisk: number } = { slBuffer: SL_BUFFER, minRisk: 4, maxRisk: 60 },
 ): Signal | null {
   const bull = dir === "BUY";
   const pivot = [...swings].reverse().find((s) => (bull ? s.kind === "L" && s.price < entry : s.kind === "H" && s.price > entry));
   if (!pivot) return null;
-  const sl = bull ? pivot.price - SL_BUFFER : pivot.price + SL_BUFFER;
+  const sl = bull ? pivot.price - limits.slBuffer : pivot.price + limits.slBuffer;
   const risk = Math.abs(entry - sl);
-  if (risk < 4 || risk > 60) return null;
+  if (risk < limits.minRisk || risk > limits.maxRisk) return null;
   const sign = bull ? 1 : -1;
   const rrT = entry + sign * T1_RR * risk;
   const fvgEdge = fvgs
@@ -248,16 +252,19 @@ export function buildSignal(
     confidence: metadata.confidence ?? 65,
     grade: metadata.grade ?? "A+",
     evidence: metadata.evidence ?? [],
+    instrument: metadata.instrument,
+    slBuffer: limits.slBuffer,
   };
 }
 
-export function evaluate(closed: Candle[], chain: Strike[]) {
+export function evaluate(closed: Candle[], chain: Strike[], profile: InstrumentProfile = DEFAULT_PROFILE) {
+  const P = profile;
   const last = closed[closed.length - 1]!;
   const price = last.c;
-  const analysis = analyzeChain(chain, price);
-  const bias = macroBias(analysis, price);
+  const analysis = analyzeChain(chain, price, P.lot, P.wallOiBand);
+  const bias = macroBias(analysis, price, P.maxPainBand);
   const fvgs = findFVGs(to15m(closed));
-  const loc = locationFilter(price, analysis, fvgs);
+  const loc = locationFilter(price, analysis, fvgs, P.wallZone);
   const ms = marketStructure(closed);
   const recentEvents = ms.events.filter((e) => e.i >= Math.max(0, closed.length - 3));
   const trigger = recentEvents.at(-1) ?? null;
@@ -294,13 +301,13 @@ export function evaluate(closed: Candle[], chain: Strike[]) {
   });
   const bullBreakout = last.c > analysis.callWall && (crossedCallWall || hasRecentStructure("BUY"));
   const bearBreakdown = last.c < analysis.putWall && (crossedPutWall || hasRecentStructure("SELL"));
-  const bullRetest = !bullBreakout && last.c > analysis.callWall && last.l <= analysis.callWall + 5 && closed.slice(-7, -1).some((c) => c.c > analysis.callWall);
-  const bearRetest = !bearBreakdown && last.c < analysis.putWall && last.h >= analysis.putWall - 5 && closed.slice(-7, -1).some((c) => c.c < analysis.putWall);
-  const nearCall = Math.abs(last.c - analysis.callWall) <= WALL_ZONE;
-  const nearPut = Math.abs(last.c - analysis.putWall) <= WALL_ZONE;
+  const bullRetest = !bullBreakout && last.c > analysis.callWall && last.l <= analysis.callWall + P.retestBand && closed.slice(-7, -1).some((c) => c.c > analysis.callWall);
+  const bearRetest = !bearBreakdown && last.c < analysis.putWall && last.h >= analysis.putWall - P.retestBand && closed.slice(-7, -1).some((c) => c.c < analysis.putWall);
+  const nearCall = Math.abs(last.c - analysis.callWall) <= P.wallZone;
+  const nearPut = Math.abs(last.c - analysis.putWall) <= P.wallZone;
   const callRejection = last.h >= analysis.callWall && last.c < analysis.callWall && last.c < last.o;
   const putRejection = last.l <= analysis.putWall && last.c > analysis.putWall && last.c > last.o;
-  const wallsOverlap = Math.abs(analysis.callWall - analysis.putWall) <= 50;
+  const wallsOverlap = Math.abs(analysis.callWall - analysis.putWall) <= P.overlapBand;
   const candidates: SetupCandidate[] = [];
   const addCandidate = (setupType: SetupType, dir: "BUY" | "SELL", score: number, evidence: string[], blockers: string[]) => {
     const adjusted = Math.max(0, Math.min(100, score));
@@ -349,8 +356,9 @@ export function evaluate(closed: Candle[], chain: Strike[]) {
   if (bestCandidate) {
     const grade = bestCandidate.grade === "AAA" ? "AAA" : "A+";
     signal = buildSignal(bestCandidate.dir, price, ms.swings, fvgs, analysis,
-      `${bestCandidate.setupType.replaceAll("_", " ")} · ${bestCandidate.grade} confluence`,
-      { setupType: bestCandidate.setupType, confidence: bestCandidate.score, grade, evidence: bestCandidate.evidence });
+      `${P.label} · ${bestCandidate.setupType.replaceAll("_", " ")} · ${bestCandidate.grade} confluence`,
+      { setupType: bestCandidate.setupType, confidence: bestCandidate.score, grade, evidence: bestCandidate.evidence, instrument: P.id },
+      { slBuffer: P.slBuffer, minRisk: P.minRisk, maxRisk: P.maxRisk });
   }
   const regime = wallsOverlap ? "WALL_COMPRESSION" as const : bullBreakout ? "CALL_WALL_BREAKOUT" as const : bearBreakdown ? "PUT_WALL_BREAKDOWN" as const : ms.trend ? "TRENDING" as const : "RANGE" as const;
   const checks = {
@@ -361,7 +369,7 @@ export function evaluate(closed: Candle[], chain: Strike[]) {
     hedging: futuresOiChange != null && (oiSupports("BUY") || oiSupports("SELL")),
     volume: volumeExpansion,
   };
-  return { price, analysis, bias, fvgs, loc, ms, trigger, cvd, cvdSlope, checks, signal, candidates, regime, volumeRatio, futuresOiChange, futuresParticipation, wallsOverlap };
+  return { price, analysis, bias, fvgs, loc, ms, trigger, cvd, cvdSlope, checks, signal, candidates, regime, volumeRatio, futuresOiChange, futuresParticipation, wallsOverlap, profile: P };
 }
 export type Evaluation = ReturnType<typeof evaluate>;
 
@@ -442,7 +450,7 @@ export function stepTrade(tr: Trade, c: Candle, ctx: { fvgs: FVG[]; cvdSlope: nu
       .reverse()
       .find((s) => (bull ? s.kind === "L" && s.price > next.sl && s.price < c.c : s.kind === "H" && s.price < next.sl && s.price > c.c));
     if (trail) {
-      next.sl = trail.price - sign * SL_BUFFER;
+      next.sl = trail.price - sign * (tr.slBuffer ?? SL_BUFFER);
       push(`Trailing SL to new 5m swing ${bull ? "low" : "high"} → ${next.sl}`, "info");
     }
   }
