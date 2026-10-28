@@ -31,3 +31,19 @@ describe("Trade outcome", () => {
     expect(c.outcome).toBe("WIN");
   });
 });
+
+describe("Nifty profile", () => {
+  it("uses a ±40 pt wall zone for Nifty", async () => {
+    const { INSTRUMENTS } = await import("@/lib/instruments");
+    const { locationFilter } = await import("@/lib/engine");
+    const w = { callWall: 24600, putWall: 24300 };
+    expect(locationFilter(24565, w, [], INSTRUMENTS.NIFTY.wallZone).ok).toBe(true);
+    expect(locationFilter(24565, w, [], INSTRUMENTS.CRUDEOIL.wallZone).ok).toBe(false);
+  });
+  it("places Nifty stop 5 pts beyond the pivot", async () => {
+    const { buildSignal } = await import("@/lib/engine");
+    const swings = [{ i: 0, t: 0, price: 24480, kind: "L" as const }];
+    const s = buildSignal("BUY", 24520, swings, [], { callWall: 24700, putWall: 24400, maxPain: 24600 }, "t", {}, { slBuffer: 5, minRisk: 15, maxRisk: 120 })!;
+    expect(s.sl).toBe(24475);
+  });
+});

@@ -31,18 +31,19 @@ export function rng(seed: number) {
 
 const TICKS_PER_CANDLE = 6;
 
-export function createSim(seed = 7, now = Date.now()) {
+export function createSim(seed = 7, now = Date.now(), opts: { base?: number; scale?: number } = {}) {
+  const k = opts.scale ?? 1;
   const r = rng(seed);
   const gauss = () => {
     const u = Math.max(r(), 1e-9);
     return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * r());
   };
-  const base = 5920;
+  const base = opts.base ?? 5920;
   let price = base;
   let drift = 0;
   let regimeLeft = 0;
   let ticks = 0;
-  let futuresOi = 72000;
+  let futuresOi = Math.round(72000 * (k > 1 ? 2.5 : 1));
   const candles: Candle[] = [];
   const t0 = Math.floor(now / M5) * M5 - 120 * M5;
 
@@ -52,10 +53,10 @@ export function createSim(seed = 7, now = Date.now()) {
   };
   const tick = (c: Candle) => {
     if (regimeLeft <= 0) {
-      drift = (r() - 0.5) * 3.2;
+      drift = (r() - 0.5) * 3.2 * k;
       regimeLeft = 6 + Math.floor(r() * 18);
     }
-    const mv = drift / 2 + (base - price) * 0.003 + gauss() * 2.4;
+    const mv = drift / 2 + (base - price) * 0.003 + gauss() * 2.4 * k;
     price += mv;
     const p = Math.round(price);
     c.c = p;
@@ -93,34 +94,38 @@ export function createSim(seed = 7, now = Date.now()) {
     chain(): Strike[] {
       const spot = candles[candles.length - 1]!.c;
       const cr = rng(seed * 31 + candles.length);
-      const putAnchor = 5850 + Math.round(drift * 10 / 50) * 50;
-      const callAnchor = 6050 + Math.round(drift * 10 / 50) * 50;
+      const shift = Math.round((drift * 10) / k / 50) * 50;
+      const putAnchor = Math.round((base - 70 * k) / 50) * 50 + shift;
+      const callAnchor = Math.round((base + 130 * k) / 50) * 50 + shift;
+      const farCall = Math.round((base + 280 * k) / 50) * 50;
+      const farPut = Math.round((base - 220 * k) / 50) * 50;
       const atm = Math.round(spot / 50) * 50;
       const rows: Strike[] = [];
-      for (let k = atm - 600; k <= atm + 600; k += 50) {
+      for (let s = atm - 600 * k; s <= atm + 600 * k; s += 50) {
+        const x = s;
         const ceOI = Math.round(
-          9000 * Math.exp(-(((k - callAnchor) / 110) ** 2)) +
-            3500 * Math.exp(-(((k - 6200) / 160) ** 2)) +
-            900 * Math.exp(-(((k - spot - 80) / 400) ** 2)) +
+          9000 * Math.exp(-(((x - callAnchor) / (110 * k)) ** 2)) +
+            3500 * Math.exp(-(((x - farCall) / (160 * k)) ** 2)) +
+            900 * Math.exp(-(((x - spot - 80 * k) / (400 * k)) ** 2)) +
             cr() * 300,
         );
         const peOI = Math.round(
-          8500 * Math.exp(-(((k - putAnchor) / 110) ** 2)) +
-            3000 * Math.exp(-(((k - 5700) / 160) ** 2)) +
-            900 * Math.exp(-(((k - spot + 80) / 400) ** 2)) +
+          8500 * Math.exp(-(((x - putAnchor) / (110 * k)) ** 2)) +
+            3000 * Math.exp(-(((x - farPut) / (160 * k)) ** 2)) +
+            900 * Math.exp(-(((x - spot + 80 * k) / (400 * k)) ** 2)) +
             cr() * 300,
         );
-        const gamma = 0.0022 * Math.exp(-(((k - spot) / 140) ** 2));
+        const gamma = (0.0022 / k) * Math.exp(-(((x - spot) / (140 * k)) ** 2));
         rows.push({
-          strike: k,
+          strike: x,
           ceOI,
           peOI,
           ceChg: Math.round(ceOI * (-0.04 * drift + (cr() - 0.5) * 0.06)),
           peChg: Math.round(peOI * (0.04 * drift + (cr() - 0.5) * 0.06)),
           ceGamma: gamma,
           peGamma: gamma * (0.9 + cr() * 0.2),
-          ceDelta: 1 / (1 + Math.exp((k - spot) / 90)),
-          peDelta: -1 / (1 + Math.exp((spot - k) / 90)),
+          ceDelta: 1 / (1 + Math.exp((x - spot) / (90 * k))),
+          peDelta: -1 / (1 + Math.exp((spot - x) / (90 * k))),
         });
       }
       return rows;

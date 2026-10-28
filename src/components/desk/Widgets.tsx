@@ -94,7 +94,7 @@ export function TierPanel({ ev }: { ev: Evaluation }) {
 }
 
 export function WallMap({ ev }: { ev: Evaluation }) {
-  const rows = ev.analysis.rows.filter((r) => Math.abs(r.strike - ev.price) <= 350);
+  const rows = ev.analysis.rows.filter((r) => Math.abs(r.strike - ev.price) <= ev.profile.wallMapRange);
   const maxOI = Math.max(1, ...rows.map((r) => Math.max(r.ceOI, r.peOI)));
   const maxG = Math.max(1e-9, ...rows.map((r) => Math.abs(r.gex)));
 
@@ -110,7 +110,7 @@ export function WallMap({ ev }: { ev: Evaluation }) {
       </div>
       <div className="mt-1 space-y-[2px]">
         {[...rows].reverse().map((r) => {
-          const atm = Math.abs(r.strike - ev.price) < 25;
+          const atm = Math.abs(r.strike - ev.price) < 25 * ev.profile.simScale;
           return (
             <div key={r.strike} className={cn("grid grid-cols-[1fr_auto_1fr_60px] items-center gap-x-2 font-mono text-[11px]", atm && "bg-accent")}>
               <div className="flex justify-end"><div className="h-2.5 rounded-sm bg-bull/70" style={{ width: `${(r.peOI / maxOI) * 100}%` }} /></div>

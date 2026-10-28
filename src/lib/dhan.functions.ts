@@ -1,5 +1,6 @@
 import { createServerFn } from "@tanstack/react-start";
 import type { Candle, Strike } from "./sim";
+import { INSTRUMENTS, type InstrumentId } from "./instruments";
 
 const BASE = "https://api.dhan.co/v2";
 const SCRIP_URL = "https://images.dhan.co/api-data/api-scrip-master.csv";
@@ -31,6 +32,7 @@ export const dhanCall = createServerFn({ method: "POST" })
       return JSON.parse(txt);
     };
     const p = data.payload ?? {};
+    const inst = INSTRUMENTS[(p["instrument"] as InstrumentId) in INSTRUMENTS ? (p["instrument"] as InstrumentId) : "CRUDEOIL"];
 
     switch (data.action) {
       case "profile": {
@@ -44,8 +46,8 @@ export const dhanCall = createServerFn({ method: "POST" })
         const now = new Date();
         const j = await post("/charts/intraday", {
           securityId: String(p["securityId"]),
-          exchangeSegment: "MCX_COMM",
-          instrument: "FUTCOM",
+          exchangeSegment: inst.futSegment,
+          instrument: inst.futInstrument,
           interval: "5",
           oi: true,
           fromDate: istString(new Date(now.getTime() - 4 * 86400000)),
@@ -62,11 +64,12 @@ export const dhanCall = createServerFn({ method: "POST" })
       }
       case "ltp": {
         const id = String(p["securityId"]);
-        const j = await post("/marketfeed/ltp", { MCX_COMM: [Number(id)] });
-        return { ltp: j?.data?.MCX_COMM?.[id]?.last_price ?? null };
+        const j = await post("/marketfeed/ltp", { [inst.futSegment]: [Number(id)] });
+        return { ltp: j?.data?.[inst.futSegment]?.[id]?.last_price ?? null };
       }
       case "optionchain": {
-        const underlying = { UnderlyingScrip: Number(p["securityId"]), UnderlyingSeg: "MCX_COMM" };
+        const cu = inst.chainUnderlying;
+        const underlying = { UnderlyingScrip: cu.scrip === "FUT" ? Number(p["securityId"]) : cu.scrip, UnderlyingSeg: cu.seg };
         let expiry = p["expiry"] as string | undefined;
         if (!expiry) {
           const ex = await post("/optionchain/expirylist", underlying);
@@ -115,17 +118,17 @@ export const dhanCall = createServerFn({ method: "POST" })
             header = line.split(",").map((s) => s.trim());
             return;
           }
-          if (!line.includes("CRUDEOIL")) return;
+          if (!line.includes(inst.symbolPrefix)) return;
           const cols = line.split(",");
           const g = (n: string) => cols[header!.indexOf(n)]?.trim() ?? "";
-          if (g("SEM_EXM_EXCH_ID") !== "MCX" || g("SEM_INSTRUMENT_NAME") !== "FUTCOM") return;
+          if (g("SEM_EXM_EXCH_ID") !== inst.scripExch || g("SEM_INSTRUMENT_NAME") !== inst.futInstrument) return;
           const sym = g("SEM_TRADING_SYMBOL");
-          if (!sym.startsWith("CRUDEOIL-")) return;
+          if (!sym.startsWith(inst.symbolPrefix)) return;
           const exp = g("SEM_EXPIRY_DATE");
           const ts = Date.parse(exp.replace(" ", "T") + "+05:30");
           if (!(ts >= today)) return;
           if (!best || ts < best.ts)
-            best = { securityId: g("SEM_SMST_SECURITY_ID"), symbol: sym, expiry: exp, lot: Number(g("SEM_LOT_UNITS")) || 100, ts };
+            best = { securityId: g("SEM_SMST_SECURITY_ID"), symbol: sym, expiry: exp, lot: Number(g("SEM_LOT_UNITS")) || inst.lot, ts };
         };
         for (;;) {
           const { done, value } = await reader.read();
@@ -138,7 +141,7 @@ export const dhanCall = createServerFn({ method: "POST" })
           if (done) break;
         }
         if (buf) handle(buf);
-        if (!best) throw new Error("CRUDEOIL near-month future not found in scrip master");
+        if (!best) throw new Error(`${inst.label} near-month future not found in scrip master`);
         return best as { securityId: string; symbol: string; expiry: string; lot: number; ts: number };
       }
       default:
