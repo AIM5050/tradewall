@@ -252,7 +252,7 @@ export function buildSignal(
     confidence: metadata.confidence ?? 65,
     grade: metadata.grade ?? "A+",
     evidence: metadata.evidence ?? [],
-    instrument: metadata.instrument,
+    ...(metadata.instrument ? { instrument: metadata.instrument } : {}),
     slBuffer: limits.slBuffer,
   };
 }
