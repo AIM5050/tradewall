@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useServerFn } from "@tanstack/react-start";
 import { createSim, M5, type Candle, type Strike } from "@/lib/sim";
 import { dhanCall } from "@/lib/dhan.functions";
+import { INSTRUMENTS, type InstrumentId } from "@/lib/instruments";
 import { closeTrade, openTrade, type Signal, type Trade } from "@/lib/engine";
 
 export type Settings = {
@@ -11,10 +12,18 @@ export type Settings = {
   tokenSavedAt: number | null;
   futId: string;
   futSymbol: string;
+  instrument: InstrumentId;
+  niftyFutId: string;
+  niftyFutSymbol: string;
 };
+
+/** Futures contract configured for the active instrument. */
+export function activeFut(s: Settings) {
+  return s.instrument === "NIFTY" ? { futId: s.niftyFutId, futSymbol: s.niftyFutSymbol } : { futId: s.futId, futSymbol: s.futSymbol };
+}
 const SKEY = "mcx-desk-settings";
 const JKEY = "mcx-desk-journal";
-const DEFAULT: Settings = { mode: "demo", clientId: "", token: "", tokenSavedAt: null, futId: "", futSymbol: "" };
+const DEFAULT: Settings = { mode: "demo", clientId: "", token: "", tokenSavedAt: null, futId: "", futSymbol: "", instrument: "CRUDEOIL", niftyFutId: "", niftyFutSymbol: "" };
 
 export function useSettings() {
   const [s, setS] = useState<Settings>(DEFAULT);
@@ -122,8 +131,10 @@ export function useMarket(settings: Settings) {
 
   useEffect(() => {
     let alive = true;
+    const profile = INSTRUMENTS[settings.instrument] ?? INSTRUMENTS.CRUDEOIL;
+    const fut = activeFut(settings);
     if (settings.mode === "demo") {
-      const sim = createSim(7);
+      const sim = createSim(profile.id === "NIFTY" ? 11 : 7, Date.now(), { base: profile.simBase, scale: profile.simScale });
       const push = () =>
         setM({ candles: [...sim.candles.map((c) => ({ ...c }))], chain: sim.chain(), ltp: sim.candles.at(-1)!.c, status: "ok", error: null, lastUpdate: Date.now(), nextRefreshIn: SIM_MS, expiry: "SIM" });
       push();
@@ -137,12 +148,12 @@ export function useMarket(settings: Settings) {
     }
     const creds = { clientId: settings.clientId, token: settings.token };
     const poll = async () => {
-      if (!settings.futId) {
-        setM((p) => ({ ...p, status: "error", error: "Set the CRUDEOIL futures Security ID (or run auto lookup) in Settings" }));
+      if (!fut.futId) {
+        setM((p) => ({ ...p, status: "error", error: `Set the ${profile.label} futures Security ID (or run auto lookup) in Settings` }));
         return;
       }
       try {
-        const payload = { securityId: settings.futId };
+        const payload = { securityId: fut.futId, instrument: profile.id };
         const [intra, ltp] = await Promise.all([
           call({ data: { ...creds, action: "intraday", payload } }),
           call({ data: { ...creds, action: "ltp", payload } }),
@@ -178,7 +189,7 @@ export function useMarket(settings: Settings) {
         if (alive) setM((p) => ({ ...p, status: "error", error: e instanceof Error ? e.message : String(e) }));
       }
     };
-    setM((p) => ({ ...p, status: "loading", candles: [], chain: [] }));
+    setM((p) => ({ ...p, status: "loading", candles: [], chain: [], expiry: null }));
     poll();
     nextAt.current = Date.now() + POLL_MS;
     const id = setInterval(() => {
@@ -189,7 +200,7 @@ export function useMarket(settings: Settings) {
       alive = false;
       clearInterval(id);
     };
-  }, [settings.mode, settings.clientId, settings.token, settings.futId, call]);
+  }, [settings.mode, settings.clientId, settings.token, settings.futId, settings.niftyFutId, settings.instrument, call]);
 
   const [, force] = useState(0);
   useEffect(() => {
