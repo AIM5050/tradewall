@@ -6,12 +6,17 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { dhanCall } from "@/lib/dhan.functions";
-import type { Settings } from "@/hooks/use-desk";
+import { activeFut, type Settings } from "@/hooks/use-desk";
+import { INSTRUMENTS } from "@/lib/instruments";
 
 export function SettingsDialog({ open, onOpenChange, settings, onSave }: { open: boolean; onOpenChange: (o: boolean) => void; settings: Settings; onSave: (s: Settings) => void }) {
   const call = useServerFn(dhanCall);
   const [f, setF] = useState(settings);
   const [busy, setBusy] = useState<string | null>(null);
+  const inst = INSTRUMENTS[f.instrument] ?? INSTRUMENTS.CRUDEOIL;
+  const fut = activeFut(f);
+  const setFut = (futId: string, futSymbol: string) =>
+    setF((p) => (p.instrument === "NIFTY" ? { ...p, niftyFutId: futId, niftyFutSymbol: futSymbol } : { ...p, futId, futSymbol }));
   useEffect(() => { if (open) setF(settings); }, [open, settings]);
 
   const test = async () => {
@@ -26,8 +31,8 @@ export function SettingsDialog({ open, onOpenChange, settings, onSave }: { open:
   const lookup = async () => {
     setBusy("scrip");
     try {
-      const r = (await call({ data: { clientId: f.clientId, token: f.token, action: "scrip" } })) as { securityId: string; symbol: string; expiry: string };
-      setF((p) => ({ ...p, futId: r.securityId, futSymbol: `${r.symbol} (exp ${r.expiry.slice(0, 10)})` }));
+      const r = (await call({ data: { clientId: f.clientId, token: f.token, action: "scrip", payload: { instrument: f.instrument } } })) as { securityId: string; symbol: string; expiry: string };
+      setFut(r.securityId, `${r.symbol} (exp ${r.expiry.slice(0, 10)})`);
       toast.success(`Found ${r.symbol} · ID ${r.securityId}`);
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Lookup failed");
@@ -40,7 +45,7 @@ export function SettingsDialog({ open, onOpenChange, settings, onSave }: { open:
       <DialogContent className="max-w-lg">
         <DialogHeader>
           <DialogTitle className="font-mono">Dhan connection</DialogTitle>
-          <DialogDescription>DhanHQ v2 · MCX_COMM CRUDEOIL. Access tokens expire every 24h — paste a fresh one each morning.</DialogDescription>
+          <DialogDescription>DhanHQ v2 · CRUDEOIL (MCX) and NIFTY (NSE). Access tokens expire every 24h — paste a fresh one each morning.</DialogDescription>
         </DialogHeader>
         <div className="grid gap-3">
           <div className="grid grid-cols-2 gap-2">
@@ -57,13 +62,13 @@ export function SettingsDialog({ open, onOpenChange, settings, onSave }: { open:
             {age != null && <span className={`text-xs ${age > 24 ? "text-bear" : "text-muted-foreground"}`}>Saved {age.toFixed(1)}h ago{age > 24 ? " — likely expired" : ""}</span>}
           </div>
           <div className="grid gap-1.5">
-            <Label>CRUDEOIL near-month futures Security ID</Label>
+            <Label>{inst.label} near-month futures Security ID</Label>
             <div className="flex gap-2">
-              <Input value={f.futId} onChange={(e) => setF({ ...f, futId: e.target.value, futSymbol: "" })} placeholder="e.g. 436558" className="font-mono" />
+              <Input value={fut.futId} onChange={(e) => setFut(e.target.value, "")} placeholder="e.g. 436558" className="font-mono" />
               <Button variant="outline" onClick={lookup} disabled={!!busy}>{busy === "scrip" ? "Searching…" : "Auto lookup"}</Button>
             </div>
-            {f.futSymbol && <span className="text-xs text-muted-foreground">{f.futSymbol}</span>}
-            <span className="text-xs text-muted-foreground">Auto lookup scans Dhan's scrip master; the option chain uses this future as underlying.</span>
+            {fut.futSymbol && <span className="text-xs text-muted-foreground">{fut.futSymbol}</span>}
+            <span className="text-xs text-muted-foreground">Auto lookup scans Dhan's scrip master; {inst.id === "NIFTY" ? "Nifty option chain is read from the Nifty 50 index (weekly expiry)." : "the option chain uses this future as underlying."} Switch the instrument tab on the desk to set the other contract.</span>
           </div>
           <div className="flex justify-between gap-2 pt-2">
             <Button variant="outline" onClick={test} disabled={!!busy || !f.token}>{busy === "test" ? "Testing…" : "Test connection"}</Button>

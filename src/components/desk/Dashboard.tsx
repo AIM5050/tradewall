@@ -7,6 +7,7 @@ import { cn } from "@/lib/utils";
 import { M5 } from "@/lib/sim";
 import { evaluate, openTrade, stepTrade, type Trade } from "@/lib/engine";
 import { useJournal, useMarket, useSettings } from "@/hooks/use-desk";
+import { INSTRUMENTS, type InstrumentId } from "@/lib/instruments";
 import { PriceChart } from "./PriceChart";
 import { Panel, TierPanel, TradeMonitor, WallMap } from "./Widgets";
 import { SettingsDialog } from "./SettingsDialog";
@@ -14,17 +15,20 @@ import { SettingsDialog } from "./SettingsDialog";
 export function Dashboard() {
   const [settings, saveSettings] = useSettings();
   const m = useMarket(settings);
+  const profile = INSTRUMENTS[settings.instrument] ?? INSTRUMENTS.CRUDEOIL;
+  const tradeKey = `${settings.mode}-${profile.id}-`;
   const { trades, upsert } = useJournal();
   const [open, setOpen] = useState(false);
   const [alerts, setAlerts] = useState<{ t: number; text: string; kind: string }[]>([]);
   const closed = useMemo(() => m.candles.slice(0, -1), [m.candles]);
   const lastClosedT = closed.at(-1)?.t;
-  const ev = useMemo(() => (closed.length > 20 ? evaluate(closed, m.chain) : null), [lastClosedT, m.chain.length > 0, closed.length > 20]); // eslint-disable-line react-hooks/exhaustive-deps
-  const active = trades.find((t) => t.status === "OPEN" && !!t.demo === false && t.id.startsWith(settings.mode)) ?? null;
+  const ev = useMemo(() => (closed.length > 20 ? evaluate(closed, m.chain, profile) : null), [lastClosedT, m.chain.length > 0, closed.length > 20, profile.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  const active = trades.find((t) => t.status === "OPEN" && !!t.demo === false && t.id.startsWith(tradeKey)) ?? null;
   const processed = useRef<number | null>(null);
   const activeRef = useRef<Trade | null>(active);
   activeRef.current = active;
 
+  useEffect(() => { processed.current = null; }, [profile.id, settings.mode]);
   useEffect(() => {
     if (!ev || lastClosedT == null) return;
     if (processed.current == null) { processed.current = lastClosedT; return; } // don't trade on history load
@@ -43,7 +47,7 @@ export function Dashboard() {
       if (last && next.log.length > cur.log.length && (last.kind !== "info" || next.status === "CLOSED")) alert(last.text, last.kind);
     } else if (ev.signal) {
       const tr = openTrade(ev.signal, c.t);
-      tr.id = `${settings.mode}-${tr.id}`;
+      tr.id = `${tradeKey}${tr.id}`;
       upsert(tr);
       alert(`NEW ${ev.signal.dir} signal @ ${ev.signal.entry} · ${ev.signal.setup}`, "success");
     }
@@ -59,7 +63,16 @@ export function Dashboard() {
   return (
     <div className="min-h-screen bg-background text-foreground">
       <header className="sticky top-0 z-20 flex flex-wrap items-center gap-4 border-b border-border bg-background/95 px-4 py-2 backdrop-blur">
-        <div className="font-mono text-sm font-bold tracking-tight">CRUDE<span className="text-primary">/5</span> <span className="text-muted-foreground font-normal">MCX DESK</span></div>
+        <div className="font-mono text-sm font-bold tracking-tight">{profile.id === "NIFTY" ? "NIFTY" : "CRUDE"}<span className="text-primary">/5</span> <span className="text-muted-foreground font-normal">{profile.exchange} DESK</span></div>
+        <div role="tablist" aria-label="Instrument" className="flex rounded-md border border-border p-0.5 font-mono text-[11px]">
+          {(Object.keys(INSTRUMENTS) as InstrumentId[]).map((id) => (
+            <button key={id} role="tab" aria-selected={profile.id === id}
+              onClick={() => { if (id !== profile.id) { setAlerts([]); saveSettings({ ...settings, instrument: id }); } }}
+              className={cn("rounded px-2.5 py-1 transition-colors", profile.id === id ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground")}>
+              {INSTRUMENTS[id].label} <span className="opacity-60">{INSTRUMENTS[id].exchange}</span>
+            </button>
+          ))}
+        </div>
         <span className={cn("rounded px-2 py-0.5 font-mono text-[10px] uppercase", settings.mode === "demo" ? "bg-warn/15 text-warn" : "bg-primary/15 text-primary")}>{settings.mode === "demo" ? "Simulation" : "Live · Dhan"}</span>
         <div className="flex items-baseline gap-2 font-mono">
           <span className="text-2xl font-bold">{price || "—"}</span>
@@ -86,7 +99,7 @@ export function Dashboard() {
 
       <main className="grid gap-3 p-3 lg:grid-cols-12">
         <div className="space-y-3 lg:col-span-8">
-          <Panel title={`CRUDEOIL FUT · 5m${m.expiry ? ` · chain ${m.expiry}` : ""}`} right={<span className="font-mono text-[10px] text-muted-foreground">walls · 15m FVG · swings · CHoCH/BOS · CVD</span>}>
+          <Panel title={`${profile.label} FUT · 5m${m.expiry ? ` · chain ${m.expiry}` : ""}`} right={<span className="font-mono text-[10px] text-muted-foreground">walls · 15m FVG · swings · CHoCH/BOS · CVD</span>}>
             <PriceChart candles={m.candles} ev={ev} trade={active} />
           </Panel>
           {ev && <TierPanel ev={ev} />}
