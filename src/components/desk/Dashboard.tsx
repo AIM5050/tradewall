@@ -22,7 +22,7 @@ export function Dashboard() {
   const [alerts, setAlerts] = useState<{ t: number; text: string; kind: string }[]>([]);
   const closed = useMemo(() => m.candles.slice(0, -1), [m.candles]);
   const lastClosedT = closed.at(-1)?.t;
-  const ev = useMemo(() => (closed.length > 20 ? evaluate(closed, m.chain, profile) : null), [lastClosedT, m.chain.length > 0, closed.length > 20, profile.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  const ev = useMemo(() => (closed.length > 20 ? evaluate(closed, m.chain, profile) : null), [lastClosedT, m.chain.length > 0, closed.length > 20, profile.id, closed.at(-1)?.c]); // eslint-disable-line react-hooks/exhaustive-deps
   const active = trades.find((t) => t.status === "OPEN" && !!t.demo === false && t.id.startsWith(tradeKey)) ?? null;
   const processed = useRef<number | null>(null);
   const activeRef = useRef<Trade | null>(active);
