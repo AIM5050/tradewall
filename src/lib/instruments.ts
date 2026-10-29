@@ -46,14 +46,14 @@ export const INSTRUMENTS: Record<InstrumentId, InstrumentProfile> = {
     futSegment: "MCX_COMM", futInstrument: "FUTCOM", scripExch: "MCX", symbolPrefix: "CRUDEOIL-",
     chainUnderlying: { scrip: "FUT", seg: "MCX_COMM" },
     wallZone: 20, slBuffer: 2, minRisk: 4, maxRisk: 60, maxPainBand: 10, wallOiBand: 50, overlapBand: 50, retestBand: 5,
-    lot: 100, wallMapRange: 350, simBase: 5920, simScale: 1, hours: "9:00 AM – 11:30 PM IST",
+    lot: 100, wallMapRange: 350, sessionOpenMin: 540, atrPeriod: 14, maxCandleAtrMult: 2, overextendPts: 20, minAaaRr: 1.8, htfClearanceR: 1.5, trapBand: 10, minAaaRvol: 1.5, spotLtp: null, simBase: 5920, simScale: 1, hours: "9:00 AM – 11:30 PM IST",
   },
   NIFTY: {
     id: "NIFTY", label: "NIFTY", exchange: "NSE",
     futSegment: "NSE_FNO", futInstrument: "FUTIDX", scripExch: "NSE", symbolPrefix: "NIFTY-",
     chainUnderlying: { scrip: 13, seg: "IDX_I" },
     wallZone: 40, slBuffer: 5, minRisk: 15, maxRisk: 120, maxPainBand: 25, wallOiBand: 100, overlapBand: 100, retestBand: 12,
-    lot: 75, wallMapRange: 600, simBase: 24500, simScale: 3, hours: "9:15 AM – 3:30 PM IST",
+    lot: 75, wallMapRange: 600, sessionOpenMin: 555, atrPeriod: 14, maxCandleAtrMult: 2, overextendPts: 30, minAaaRr: 1.8, htfClearanceR: 1.5, trapBand: 15, minAaaRvol: 1.5, spotLtp: { seg: "IDX_I", id: 13 }, simBase: 24500, simScale: 3, hours: "9:15 AM – 3:30 PM IST",
   },
 };
 
