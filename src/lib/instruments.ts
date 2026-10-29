@@ -23,6 +23,17 @@ export type InstrumentProfile = {
   retestBand: number;
   lot: number;
   wallMapRange: number;
+  /** AAA+ gate calibration */
+  sessionOpenMin: number;
+  atrPeriod: number;
+  maxCandleAtrMult: number;
+  overextendPts: number;
+  minAaaRr: number;
+  htfClearanceR: number;
+  trapBand: number;
+  minAaaRvol: number;
+  /** Spot index LTP source for futures-basis tracking (null = no spot feed, basis pillar exempt) */
+  spotLtp: { seg: string; id: number } | null;
   /** Simulator */
   simBase: number;
   simScale: number;
