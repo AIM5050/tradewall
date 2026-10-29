@@ -205,15 +205,31 @@ export type Signal = {
   setup: string;
   setupType: SetupType;
   confidence: number;
-  grade: "A+" | "AAA";
+  grade: "A+" | "AAA+" | "AAA";
   evidence: string[];
   instrument?: string;
   slBuffer?: number;
 };
 
-export type SetupType = "CALL_WALL_BREAKOUT" | "PUT_WALL_BREAKDOWN" | "CALL_WALL_RETEST" | "PUT_WALL_RETEST" | "CALL_WALL_REJECTION" | "PUT_WALL_REJECTION" | "FVG_CONTINUATION" | "STRUCTURE_CONTINUATION";
-export type SetupCandidate = { setupType: SetupType; dir: "BUY" | "SELL"; score: number; grade: "WATCH" | "A" | "A+" | "AAA"; qualifies: boolean; evidence: string[]; blockers: string[] };
+export type SetupType =
+  | "CALL_WALL_BREAKOUT"
+  | "PUT_WALL_BREAKDOWN"
+  | "CALL_WALL_RETEST"
+  | "PUT_WALL_RETEST"
+  | "CALL_WALL_REJECTION"
+  | "PUT_WALL_REJECTION"
+  | "FVG_CONTINUATION"
+  | "STRUCTURE_CONTINUATION";
 
+export type SetupCandidate = {
+  setupType: SetupType;
+  dir: "BUY" | "SELL";
+  score: number;
+  grade: "WATCH" | "A" | "A+" | "AAA+" | "AAA";
+  qualifies: boolean;
+  evidence: string[];
+  blockers: string[];
+};
 export function buildSignal(
   dir: "BUY" | "SELL",
   entry: number,
@@ -308,15 +324,43 @@ export function evaluate(closed: Candle[], chain: Strike[], profile: InstrumentP
   const callRejection = last.h >= analysis.callWall && last.c < analysis.callWall && last.c < last.o;
   const putRejection = last.l <= analysis.putWall && last.c > analysis.putWall && last.c > last.o;
   const wallsOverlap = Math.abs(analysis.callWall - analysis.putWall) <= P.overlapBand;
-  const candidates: SetupCandidate[] = [];
+    const candidates: SetupCandidate[] = [];
   const addCandidate = (setupType: SetupType, dir: "BUY" | "SELL", score: number, evidence: string[], blockers: string[]) => {
     const adjusted = Math.max(0, Math.min(100, score));
     const required = setupType === "CALL_WALL_BREAKOUT" || setupType === "PUT_WALL_BREAKDOWN" ? 70 : 72;
+    
+    // Baseline A+ qualification: rule score >= 70 and aligned 5m swing break
     const qualifies = adjusted >= required && hasRecentStructure(dir);
-    const hasAaaProof = futuresOiChange != null && oiSupports(dir) && (dir === "BUY" ? analysis.callWallOiChange < 0 : analysis.putWallOiChange < 0) && volumeExpansion;
-    const grade = adjusted >= 85 && hasAaaProof ? "AAA" : adjusted >= required ? "A+" : adjusted >= 60 ? "A" : "WATCH";
-    candidates.push({ setupType, dir, score: adjusted, grade, qualifies, evidence, blockers: [...blockers, ...(!hasRecentStructure(dir) ? ["No recent aligned 5m swing break"] : []), ...(adjusted < required ? [`Rule score below ${required}/100`] : [])] });
+    
+    // Grade-up criteria: institutional proofs promote A+ into AAA+
+    const hasInstitutionalProof = futuresOiChange != null && oiSupports(dir) && volumeExpansion;
+    const grade: "WATCH" | "A" | "A+" | "AAA+" = 
+      qualifies && adjusted >= 82 && hasInstitutionalProof 
+        ? "AAA+" 
+        : qualifies 
+          ? "A+" 
+          : adjusted >= 60 
+            ? "A" 
+            : "WATCH";
+
+    candidates.push({
+      setupType,
+      dir,
+      score: adjusted,
+      grade,
+      qualifies, // TRUE for both A+ and AAA+
+      evidence: [
+        ...evidence,
+        ...(grade === "AAA+" ? ["AAA+ institutional confluence: Volume + Futures OI aligned"] : []),
+      ],
+      blockers: [
+        ...blockers,
+        ...(!hasRecentStructure(dir) ? ["No recent aligned 5m swing break"] : []),
+        ...(adjusted < required ? [`Rule score below ${required}/100`] : []),
+      ],
+    });
   };
+
   const advisory = (dir: "BUY" | "SELL") => bias.dir === "NEUTRAL" ? 0 : bias.dir === (dir === "BUY" ? "BULL" : "BEAR") ? 5 : -5;
   const gexBreakoutBonus = analysis.netGex < 0 ? 5 : 0;
   const wallDataBonus = analysis.deltaWeightedWalls ? 5 : 0;
@@ -436,25 +480,77 @@ export function stepTrade(tr: Trade, c: Candle, ctx: { fvgs: FVG[]; cvdSlope: nu
   const sign = bull ? 1 : -1;
   const hitSL = bull ? c.l <= tr.sl : c.h >= tr.sl;
   const hitT1 = !tr.t1Hit && (bull ? c.h >= tr.t1 : c.l <= tr.t1);
-  if (hitSL) return closeTrade(tr, tr.sl, c.t, tr.t1Hit ? "Breakeven/trailing stop hit" : "Structural stop loss hit");
+
+  // 1. Structural or Trailing SL hit -> close trade
+  if (hitSL) {
+    const isTrailing = tr.t1Hit || tr.sl !== tr.initialSl;
+    return closeTrade(tr, tr.sl, c.t, isTrailing ? "Trailing profit-protection stop hit" : "Structural stop loss hit");
+  }
+
   let next: Trade = { ...tr, lastPrice: c.c, log: [...tr.log] };
   const push = (text: string, kind: LogKind) => next.log.push({ t: c.t, text, kind });
+
+  // 2. Target 1 reached -> Book 50% & lock stop to +0.4R minimum
   if (hitT1) {
     next.t1Hit = true;
-    next.sl = tr.entry;
-    push(`Target 1 ${tr.t1} hit — 50% booked, stop moved to breakeven ${tr.entry}`, "success");
+    const profitLock = tr.entry + sign * Math.max(tr.slBuffer ?? 5, 0.4 * tr.risk);
+    const targetSl = Math.round(profitLock * 10) / 10;
+    if (bull ? targetSl > next.sl : targetSl < next.sl) {
+      next.sl = targetSl;
+    } else {
+      next.sl = tr.entry;
+    }
+    push(`Target 1 ${tr.t1} hit — 50% booked! Trailing stop locked at ${next.sl}`, "success");
   }
-  if (next.t1Hit && (bull ? c.h >= tr.t2 : c.l <= tr.t2)) return closeTrade(next, tr.t2, c.t, "Target 2 reached");
+
+  // 3. Target 2 reached -> Full exit
+  if (next.t1Hit && (bull ? c.h >= tr.t2 : c.l <= tr.t2)) {
+    return closeTrade(next, tr.t2, c.t, "Target 2 reached");
+  }
+
+  // 4. PRE-T1 DYNAMIC RATCHET (Protects +100 pt moves from giving back profits)
+  const peakFavorable = bull ? c.h - tr.entry : tr.entry - c.l;
+  const distToT1 = Math.abs(tr.t1 - tr.entry);
+  const progressRatio = distToT1 > 0 ? peakFavorable / distToT1 : 0;
+
+  if (!next.t1Hit) {
+    // Stage 2: Excursion >= 1.0R or >= 75% progress to T1 -> Lock in +0.5R profit!
+    if (progressRatio >= 0.75 || peakFavorable >= 1.0 * tr.risk) {
+      const lock05R = tr.entry + sign * (0.5 * tr.risk);
+      const targetSl = Math.round(lock05R * 10) / 10;
+      if (bull ? targetSl > next.sl : targetSl < next.sl) {
+        next.sl = targetSl;
+        push(`Move reached +${peakFavorable.toFixed(0)} pts (${(peakFavorable / tr.risk).toFixed(1)}R) — SL trailed to profit lock ${next.sl} (+0.5R)`, "success");
+      }
+    }
+    // Stage 1: Excursion >= 0.75R or >= 55% progress to T1 -> Ratchet to Breakeven+
+    else if (progressRatio >= 0.55 || peakFavorable >= 0.75 * tr.risk) {
+      const beBuffer = tr.entry + sign * Math.min(5, tr.slBuffer ?? 2);
+      const targetSl = Math.round(beBuffer * 10) / 10;
+      if (bull ? targetSl > next.sl : targetSl < next.sl) {
+        next.sl = targetSl;
+        push(`Move reached +${peakFavorable.toFixed(0)} pts — SL ratcheted to Breakeven+ (${next.sl})`, "info");
+      }
+    }
+  }
+
+  // 5. POST-T1 SWING TRAILING (Trail runner behind newly formed 5m swings)
   if (next.t1Hit) {
     const trail = [...ctx.swings]
       .reverse()
       .find((s) => (bull ? s.kind === "L" && s.price > next.sl && s.price < c.c : s.kind === "H" && s.price < next.sl && s.price > c.c));
     if (trail) {
-      next.sl = trail.price - sign * (tr.slBuffer ?? SL_BUFFER);
-      push(`Trailing SL to new 5m swing ${bull ? "low" : "high"} → ${next.sl}`, "info");
+      const candidateSl = Math.round((trail.price - sign * (tr.slBuffer ?? SL_BUFFER)) * 10) / 10;
+      if (bull ? candidateSl > next.sl : candidateSl < next.sl) {
+        next.sl = candidateSl;
+        push(`Trailing runner SL to new 5m swing ${bull ? "low" : "high"} → ${next.sl}`, "info");
+      }
     }
   }
+
   if (hitT1) return next;
+
+  // 6. Candle commentary & progress notes
   const pnl = (c.c - tr.entry) * sign;
   const against = (c.c - c.o) * sign < 0;
   const color = c.c < c.o ? "red" : "green";
@@ -462,17 +558,20 @@ export function stepTrade(tr: Trade, c: Candle, ctx: { fvgs: FVG[]; cvdSlope: nu
   const cvdOk = ctx.cvdSlope * sign > 0;
   const toT1 = Math.abs(tr.t1 - c.c);
   const range = Math.max(1, c.h - c.l);
-  if (against && inFvg) push(`Minor ${color} candle into 15m FVG — structural SL holds at ${next.sl}, stay in trade`, "info");
+
+  if (against && inFvg) push(`Minor ${color} candle into 15m FVG — SL holds at ${next.sl}`, "info");
   else if (against && pnl < 0)
-    push(`Pullback ${pnl.toFixed(0)} pts vs entry — SL ${next.sl} intact, ${cvdOk ? "CVD still supportive" : "CVD weakening, watch closely"}`, cvdOk ? "warn" : "danger");
-  else if (!next.t1Hit && pnl > 0 && toT1 <= Math.abs(tr.t1 - tr.entry) * 0.3)
-    push(`Approaching Target 1 (${toT1} pts away) — protect profits`, "warn");
+    push(`Pullback ${pnl.toFixed(0)} pts vs entry — SL ${next.sl} intact, ${cvdOk ? "CVD supportive" : "CVD weakening"}`, cvdOk ? "warn" : "danger");
+  else if (!next.t1Hit && pnl > 0 && toT1 <= Math.abs(tr.t1 - tr.entry) * 0.25)
+    push(`Within ${toT1.toFixed(0)} pts of Target 1 — profits actively trailed at ${next.sl}`, "warn");
   else if (Math.abs(c.c - c.o) < range * 0.3 && pnl > 0)
-    push(`Consolidation ${bull ? "above" : "below"} entry — ${cvdOk ? `${bull ? "bullish" : "bearish"} CVD sustained` : "CVD flattening"}`, "info");
-  else if (!against) push(`${color === "green" ? "Bullish" : "Bearish"} momentum candle (${pnl >= 0 ? "+" : ""}${pnl.toFixed(0)} pts open) — let it work`, "success");
-  else push(`Counter candle, still ${pnl >= 0 ? "+" : ""}${pnl.toFixed(0)} pts — no structural damage`, "info");
+    push(`Consolidation ${bull ? "above" : "below"} entry — ${cvdOk ? "volume sustained" : "momentum flat"}`, "info");
+  else if (!against) push(`${color === "green" ? "Bullish" : "Bearish"} momentum (+${pnl.toFixed(0)} pts open) — trailing stop at ${next.sl}`, "success");
+  else push(`Counter candle (+${pnl.toFixed(0)} pts open) — structure intact`, "info");
+
   return next;
 }
+
 
 export function journalStats(trades: Trade[]) {
   const closed = trades.filter((t) => t.status === "CLOSED").sort((a, b) => (a.closedAt ?? 0) - (b.closedAt ?? 0));
