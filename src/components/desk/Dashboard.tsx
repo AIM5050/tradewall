@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "@tanstack/react-router";
 import { toast } from "sonner";
-import { Settings as Gear, BookOpen, Radio } from "lucide-react";
+import { BookOpen, Radio, Settings as Gear, Shield } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { M5 } from "@/lib/sim";
@@ -93,7 +93,9 @@ export function Dashboard() {
           {toClose != null && <span>candle {Math.floor(toClose / 60000)}:{String(Math.floor((toClose % 60000) / 1000)).padStart(2, "0")}</span>}
           {settings.mode === "live" && tokenAge != null && <span className={tokenAge > 24 ? "text-bear" : ""}>token {Math.max(0, 24 - tokenAge).toFixed(1)}h left</span>}
           <Button asChild size="sm" variant="ghost"><Link to="/journal"><BookOpen className="h-4 w-4" />Journal</Link></Button>
+          <Button asChild size="sm" variant="ghost"><Link to="/admin"><Shield className="h-4 w-4" />Admin</Link></Button>
           <Button size="sm" variant="outline" onClick={() => setOpen(true)}><Gear className="h-4 w-4" />Settings</Button>
+
         </div>
       </header>
 
