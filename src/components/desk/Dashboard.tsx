@@ -23,7 +23,10 @@ export function Dashboard() {
   const closed = useMemo(() => m.candles.slice(0, -1), [m.candles]);
   const lastClosedT = closed.at(-1)?.t;
   const ev = useMemo(() => (closed.length > 20 ? evaluate(closed, m.chain, profile) : null), [lastClosedT, m.chain.length > 0, closed.length > 20, profile.id, closed.at(-1)?.c]); // eslint-disable-line react-hooks/exhaustive-deps
-  const active = trades.find((t) => t.status === "OPEN" && !!t.demo === false && t.id.startsWith(tradeKey)) ?? null;
+  const live = settings.mode === "live";
+  const active = live
+    ? m.serverTrades.find((t) => t.status === "OPEN") ?? null
+    : trades.find((t) => t.status === "OPEN" && !!t.demo === false && t.id.startsWith(tradeKey)) ?? null;
   const processed = useRef<number | null>(null);
   const activeRef = useRef<Trade | null>(active);
   activeRef.current = active;
@@ -34,6 +37,12 @@ export function Dashboard() {
     if (processed.current == null) { processed.current = lastClosedT; return; } // don't trade on history load
     if (processed.current === lastClosedT) return;
     processed.current = lastClosedT;
+    if (live) {
+      // Server job owns live trades; just surface what it recorded.
+      const last = active?.log.at(-1);
+      if (last && last.t >= lastClosedT) setAlerts((a) => [{ t: Date.now(), text: last.text, kind: last.kind }, ...a].slice(0, 30));
+      return;
+    }
     const c = closed.at(-1)!;
     const cur = activeRef.current;
     const alert = (text: string, kind: string) => {
@@ -57,7 +66,7 @@ export function Dashboard() {
   const prevClose = closed.at(-1)?.c ?? price;
   const forming = m.candles.at(-1);
   const toClose = settings.mode === "demo" ? null : forming ? Math.max(0, forming.t + M5 - Date.now()) : null;
-  const tokenAge = settings.tokenSavedAt ? (Date.now() - settings.tokenSavedAt) / 3600000 : null;
+  const tokenAge = m.tokenSavedAt ? (Date.now() - m.tokenSavedAt) / 3600000 : null;
   const connected = m.status === "ok";
 
   return (

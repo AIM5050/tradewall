@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useServerFn } from "@tanstack/react-start";
-import { createSim, M5, type Candle, type Strike } from "@/lib/sim";
-import { dhanCall } from "@/lib/dhan.functions";
+import { createSim, type Strike } from "@/lib/sim";
+import { getDeskFeed } from "@/lib/desk.functions";
 import { INSTRUMENTS, type InstrumentId } from "@/lib/instruments";
 import { closeTrade, openTrade, type Signal, type Trade } from "@/lib/engine";
 
@@ -116,15 +116,19 @@ export type MarketState = {
   lastUpdate: number | null;
   nextRefreshIn: number;
   expiry: string | null;
+  /** Live mode: trades tracked by the background server job */
+  serverTrades: Trade[];
+  tokenSavedAt: number | null;
+  futSymbol: string;
 };
 
 const POLL_MS = 60000;
 const SIM_MS = 1500;
 
 export function useMarket(settings: Settings) {
-  const call = useServerFn(dhanCall);
+  const call = useServerFn(getDeskFeed);
   const [m, setM] = useState<MarketState>({
-    candles: [], chain: [], ltp: null, status: "loading", error: null, lastUpdate: null, nextRefreshIn: 0, expiry: null,
+    candles: [], chain: [], ltp: null, status: "loading", error: null, lastUpdate: null, nextRefreshIn: 0, expiry: null, serverTrades: [], tokenSavedAt: null, futSymbol: "",
   });
   const nextAt = useRef(0);
   const chainAt = useRef(0);
@@ -136,7 +140,7 @@ export function useMarket(settings: Settings) {
     if (settings.mode === "demo") {
       const sim = createSim(profile.id === "NIFTY" ? 11 : 7, Date.now(), { base: profile.simBase, scale: profile.simScale });
       const push = () =>
-        setM({ candles: [...sim.candles.map((c) => ({ ...c }))], chain: sim.chain(), ltp: sim.candles.at(-1)!.c, status: "ok", error: null, lastUpdate: Date.now(), nextRefreshIn: SIM_MS, expiry: "SIM" });
+        setM({ candles: [...sim.candles.map((c) => ({ ...c }))], chain: sim.chain(), ltp: sim.candles.at(-1)!.c, status: "ok", error: null, lastUpdate: Date.now(), nextRefreshIn: SIM_MS, expiry: "SIM", serverTrades: [], tokenSavedAt: null, futSymbol: "" });
       push();
       nextAt.current = Date.now() + SIM_MS;
       const id = setInterval(() => {
@@ -146,44 +150,18 @@ export function useMarket(settings: Settings) {
       }, SIM_MS);
       return () => clearInterval(id);
     }
-    const creds = { clientId: settings.clientId, token: settings.token };
+    // Live: read the shared snapshot written by the background job — browsers never call Dhan directly.
     const poll = async () => {
-      if (!fut.futId) {
-        setM((p) => ({ ...p, status: "error", error: `Set the ${profile.label} futures Security ID (or run auto lookup) in Settings` }));
-        return;
-      }
       try {
-        const payload = { securityId: fut.futId, instrument: profile.id };
-        const [intra, ltp] = await Promise.all([
-          call({ data: { ...creds, action: "intraday", payload } }),
-          call({ data: { ...creds, action: "ltp", payload } }),
-        ]);
-        type ChainUpd = { chain: Strike[]; expiry: string | null };
-        let chainUpd: ChainUpd | null = null;
-        if (Date.now() >= chainAt.current) {
-          chainAt.current = Date.now() + 60000;
-          try {
-            chainUpd = (await call({ data: { ...creds, action: "optionchain", payload } })) as unknown as ChainUpd;
-          } catch {}
-        }
+        const f = await call({ data: { instrument: profile.id } });
         if (!alive) return;
-        const candles = (intra as { candles: Candle[] }).candles;
-        const l = (ltp as { ltp: number | null }).ltp;
-        const last = candles.at(-1);
-        if (last && l != null && last.t + M5 > Date.now()) {
-          last.c = l;
-          last.h = Math.max(last.h, l);
-          last.l = Math.min(last.l, l);
-        }
+        const err = f.paused ?? (!f.configured ? `Live feed not configured — set Dhan details for ${profile.label} on the Admin page` : f.status === "error" ? f.error : null);
         setM((p) => ({
           ...p,
-          candles,
-          ltp: l ?? last?.c ?? null,
-          chain: chainUpd?.chain ?? p.chain,
-          expiry: chainUpd?.expiry ?? p.expiry,
-          status: "ok",
-          error: null,
-          lastUpdate: Date.now(),
+          candles: f.candles, chain: f.chain, ltp: f.ltp ?? f.candles.at(-1)?.c ?? null, expiry: f.expiry,
+          status: err && !f.candles.length ? "error" : "ok", error: err,
+          lastUpdate: f.updatedAt ? Date.parse(f.updatedAt) : null,
+          serverTrades: f.trades, tokenSavedAt: f.tokenSavedAt ? Date.parse(f.tokenSavedAt) : null, futSymbol: f.futSymbol,
         }));
       } catch (e) {
         if (alive) setM((p) => ({ ...p, status: "error", error: e instanceof Error ? e.message : String(e) }));
@@ -200,7 +178,7 @@ export function useMarket(settings: Settings) {
       alive = false;
       clearInterval(id);
     };
-  }, [settings.mode, settings.clientId, settings.token, settings.futId, settings.niftyFutId, settings.instrument, call]);
+  }, [settings.mode, settings.instrument, call]);
 
   const [, force] = useState(0);
   useEffect(() => {
