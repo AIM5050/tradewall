@@ -398,7 +398,7 @@ export function evaluate(closed: Candle[], chain: Strike[], profile: InstrumentP
   const bestCandidate = candidates.find((candidate) => candidate.qualifies && candidate.score >= 70);
   let signal: Signal | null = null;
   if (bestCandidate) {
-    const grade = bestCandidate.grade === "AAA" ? "AAA" : "A+";
+   const grade = bestCandidate.grade.startsWith("AAA") ? bestCandidate.grade : "A+";
     signal = buildSignal(bestCandidate.dir, price, ms.swings, fvgs, analysis,
       `${P.label} · ${bestCandidate.setupType.replaceAll("_", " ")} · ${bestCandidate.grade} confluence`,
       { setupType: bestCandidate.setupType, confidence: bestCandidate.score, grade, evidence: bestCandidate.evidence, instrument: P.id },
