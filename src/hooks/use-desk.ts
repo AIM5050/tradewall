@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useServerFn } from "@tanstack/react-start";
-import { createSim, type Strike } from "@/lib/sim";
+import { createSim, type Candle, type Strike } from "@/lib/sim";
 import { getDeskFeed } from "@/lib/desk.functions";
 import { INSTRUMENTS, type InstrumentId } from "@/lib/instruments";
 import { closeTrade, openTrade, type Signal, type Trade } from "@/lib/engine";

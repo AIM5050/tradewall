@@ -88,14 +88,14 @@ export const adminSave = createServerFn({ method: "POST" })
   .handler(async ({ data }) => {
     await checkPin(data.pin);
     const db = await admin();
-    const upd: Record<string, unknown> = {
+    const upd: { [k: string]: string | boolean | null } = {
       client_id: data.clientId.trim(), crude_fut_id: data.crudeFutId.trim(), crude_fut_symbol: data.crudeFutSymbol,
       nifty_fut_id: data.niftyFutId.trim(), nifty_fut_symbol: data.niftyFutSymbol,
       telegram_chat_id: data.telegramChatId.trim(), alerts_enabled: data.alertsEnabled,
       paused_reason: null, updated_at: new Date().toISOString(),
     };
     if (data.token?.trim()) { upd["token"] = data.token.trim(); upd["token_saved_at"] = new Date().toISOString(); }
-    const { error } = await db.from("desk_config").update(upd).eq("id", 1);
+    const { error } = await db.from("desk_config").update(upd as never).eq("id", 1);
     if (error) throw new Error(error.message);
     return { ok: true };
   });

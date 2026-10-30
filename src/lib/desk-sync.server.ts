@@ -43,7 +43,7 @@ export async function runDeskSync(db: Admin, now = Date.now()) {
           dhanRequest({ ...creds, action: "ltp", payload }) as Promise<{ ltp: number | null }>,
         ]);
         let chainRes: { chain: Strike[]; expiry: string | null } | null = null;
-        try { chainRes = (await dhanRequest({ ...creds, action: "optionchain", payload })) as typeof chainRes; } catch (e) { console.error("chain", e); }
+        try { chainRes = (await dhanRequest({ ...creds, action: "optionchain", payload })) as unknown as { chain: Strike[]; expiry: string | null }; } catch (e) { console.error("chain", e); }
 
         const { data: prev } = await db.from("desk_state").select("last_closed_t, chain, expiry").eq("instrument", id).maybeSingle();
         const candles = intra.candles.slice(-400);
