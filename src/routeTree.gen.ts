@@ -11,6 +11,7 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as JournalRouteImport } from './routes/journal'
+import { Route as ApiPublicJobsDeskSyncRouteImport } from './routes/api/public/jobs/desk-sync'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -22,31 +23,40 @@ const JournalRoute = JournalRouteImport.update({
   path: '/journal',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiPublicJobsDeskSyncRoute = ApiPublicJobsDeskSyncRouteImport.update({
+  id: '/api/public/jobs/desk-sync',
+  path: '/api/public/jobs/desk-sync',
+  getParentRoute: () => rootRouteImport,
+} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/journal': typeof JournalRoute
+  '/api/public/jobs/desk-sync': typeof ApiPublicJobsDeskSyncRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/journal': typeof JournalRoute
+  '/api/public/jobs/desk-sync': typeof ApiPublicJobsDeskSyncRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/journal': typeof JournalRoute
+  '/api/public/jobs/desk-sync': typeof ApiPublicJobsDeskSyncRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
-  fullPaths: '/' | '/journal'
+  fullPaths: '/' | '/journal' | '/api/public/jobs/desk-sync'
   fileRoutesByTo: FileRoutesByTo
-  to: '/' | '/journal'
-  id: '__root__' | '/' | '/journal'
+  to: '/' | '/journal' | '/api/public/jobs/desk-sync'
+  id: '__root__' | '/' | '/journal' | '/api/public/jobs/desk-sync'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   JournalRoute: typeof JournalRoute
+  ApiPublicJobsDeskSyncRoute: typeof ApiPublicJobsDeskSyncRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -65,12 +75,20 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof JournalRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/public/jobs/desk-sync': {
+      id: '/api/public/jobs/desk-sync'
+      path: '/api/public/jobs/desk-sync'
+      fullPath: '/api/public/jobs/desk-sync'
+      preLoaderRoute: typeof ApiPublicJobsDeskSyncRouteImport
+      parentRoute: typeof rootRouteImport
+    }
   }
 }
 
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   JournalRoute: JournalRoute,
+  ApiPublicJobsDeskSyncRoute: ApiPublicJobsDeskSyncRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)
