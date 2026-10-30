@@ -1,18 +1,21 @@
+import { useState, useEffect } from "react";
 import { createFileRoute, ClientOnly, Link } from "@tanstack/react-router";
-import { ArrowLeft } from "lucide-react";
+import { useServerFn } from "@tanstack/react-start";
+import { ArrowLeft, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import { journalStats } from "@/lib/engine";
+import { journalStats, type Trade } from "@/lib/engine";
 import { useJournal } from "@/hooks/use-desk";
 import { Panel, Stat } from "@/components/desk/Widgets";
+import { getDeskTrades } from "@/lib/desk.functions";
 
 export const Route = createFileRoute("/journal")({
   head: () => ({
     meta: [
-      { title: "Trade Journal & Analytics · CRUDE/5" },
-      { name: "description", content: "Win rate, profit factor, equity curve and post-trade autopsy for every MCX Crude 5m signal." },
-      { property: "og:title", content: "Trade Journal & Analytics · CRUDE/5" },
-      { property: "og:description", content: "Performance analytics for MCX Crude Oil 5m trade recommendations." },
+      { title: "Trade Journal & Analytics · CRUDE/5 & NIFTY" },
+      { name: "description", content: "Win rate, profit factor, equity curve and post-trade autopsy for every trade recommendation." },
+      { property: "og:title", content: "Trade Journal & Analytics · CRUDE/5 & NIFTY" },
+      { property: "og:description", content: "Performance analytics for live and demo trade recommendations." },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary_large_image" },
     ],
@@ -25,7 +28,29 @@ export const Route = createFileRoute("/journal")({
 });
 
 function Journal() {
-  const { trades, clear } = useJournal();
+  const fetchServerTrades = useServerFn(getDeskTrades);
+  const { trades: demoTrades, clear: clearDemo } = useJournal();
+  const [source, setSource] = useState<"live" | "demo">("live");
+  const [serverTrades, setServerTrades] = useState<Trade[]>([]);
+  const [loading, setLoading] = useState(false);
+
+  const loadServer = async () => {
+    setLoading(true);
+    try {
+      const res = await fetchServerTrades();
+      setServerTrades(res ?? []);
+    } catch (e) {
+      console.error("Failed to load server trades", e);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (source === "live") loadServer();
+  }, [source]);
+
+  const trades = source === "live" ? serverTrades : demoTrades;
   const s = journalStats(trades);
   const open = trades.filter((t) => t.status === "OPEN");
   const eq = [{ v: 0 }, ...s.equity];
@@ -36,11 +61,42 @@ function Journal() {
 
   return (
     <div className="min-h-screen bg-background p-4 text-foreground">
-      <header className="mb-4 flex items-center gap-3">
-        <Button asChild size="sm" variant="ghost"><Link to="/"><ArrowLeft className="h-4 w-4" />Desk</Link></Button>
+      <header className="mb-4 flex flex-wrap items-center gap-3">
+        <Button asChild size="sm" variant="ghost">
+          <Link to="/">
+            <ArrowLeft className="h-4 w-4" /> Desk
+          </Link>
+        </Button>
         <h1 className="font-mono text-lg font-bold">Trade journal & analytics</h1>
-        <Button size="sm" variant="outline" className="ml-auto" onClick={() => confirm("Clear all journal history?") && clear()}>Clear history</Button>
+
+        <div className="flex rounded border border-border p-0.5 font-mono text-xs">
+          <button
+            onClick={() => setSource("live")}
+            className={cn("rounded px-2.5 py-1 transition-colors", source === "live" ? "bg-primary text-primary-foreground font-bold" : "text-muted-foreground hover:text-foreground")}
+          >
+            Live Server Sync
+          </button>
+          <button
+            onClick={() => setSource("demo")}
+            className={cn("rounded px-2.5 py-1 transition-colors", source === "demo" ? "bg-primary text-primary-foreground font-bold" : "text-muted-foreground hover:text-foreground")}
+          >
+            Demo Simulator
+          </button>
+        </div>
+
+        <div className="ml-auto flex items-center gap-2">
+          {source === "live" ? (
+            <Button size="sm" variant="outline" onClick={loadServer} disabled={loading}>
+              <RefreshCw className={`mr-1 h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} /> Refresh
+            </Button>
+          ) : (
+            <Button size="sm" variant="outline" onClick={() => confirm("Clear demo history?") && clearDemo()}>
+              Clear Demo
+            </Button>
+          )}
+        </div>
       </header>
+
       <div className="mb-3 grid grid-cols-2 gap-2 md:grid-cols-6">
         <Stat k="Trades" v={String(s.total)} />
         <Stat k="Win rate" v={`${s.winRate.toFixed(1)}%`} tone={s.winRate >= 50 ? "bull" : "bear"} />
@@ -49,16 +105,19 @@ function Journal() {
         <Stat k="Avg R" v={s.avgRR.toFixed(2)} />
         <Stat k="W / L / BE" v={`${s.wins} / ${s.losses} / ${s.be}`} />
       </div>
-      <Panel title="Equity curve (points)" className="mb-3">
+
+      <Panel title={`Equity curve (${source === "live" ? "Server Verified" : "Demo Simulation"})`} className="mb-3">
         <svg viewBox={`0 0 ${W} ${H}`} className="h-48 w-full" preserveAspectRatio="none">
           <line x1={0} x2={W} y1={zeroY} y2={zeroY} className="stroke-border" strokeDasharray="4 4" />
           <polyline points={pts} fill="none" strokeWidth={2} className={s.totalPoints >= 0 ? "stroke-bull" : "stroke-bear"} vectorEffect="non-scaling-stroke" />
         </svg>
       </Panel>
+
       {open.length > 0 && <p className="mb-2 font-mono text-xs text-warn">{open.length} trade(s) still open on the desk.</p>}
+
       <Panel title="History & autopsy">
         <div className="overflow-x-auto">
-                   <table className="w-full font-mono text-xs">
+          <table className="w-full font-mono text-xs">
             <thead className="text-left text-muted-foreground">
               <tr>
                 {["Opened", "Grade", "Conf", "Setup", "Dir", "Entry", "SL", "T1", "T2", "Exit", "Pts", "R", "Hold", "Result", "Autopsy"].map((h) => (
@@ -74,7 +133,7 @@ function Journal() {
                     {t.demo && <span className="ml-1 text-warn">demo</span>}
                   </td>
                   <td className="px-2 py-1.5">
-                    <span className={cn("rounded px-1 py-0.5 text-[10px] font-bold", t.grade === "AAA" ? "bg-bull/20 text-bull" : "bg-primary/20 text-primary")}>
+                    <span className={cn("rounded px-1 py-0.5 text-[10px] font-bold", t.grade?.startsWith("AAA") ? "bg-bull/20 text-bull" : "bg-primary/20 text-primary")}>
                       {t.grade ?? "A+"}
                     </span>
                   </td>
@@ -95,9 +154,15 @@ function Journal() {
                   <td className="max-w-md px-2 py-1.5 font-sans text-muted-foreground">{t.autopsy}</td>
                 </tr>
               ))}
+              {s.closed.length === 0 && (
+                <tr>
+                  <td colSpan={15} className="py-6 text-center text-muted-foreground">
+                    {source === "live" ? "No server-tracked trades closed yet." : "No demo trades recorded."}
+                  </td>
+                </tr>
+              )}
             </tbody>
           </table>
-
         </div>
       </Panel>
     </div>
