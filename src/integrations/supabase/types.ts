@@ -14,13 +14,123 @@ export type Database = {
   }
   public: {
     Tables: {
-      [_ in never]: never
+      desk_config: {
+        Row: {
+          alerts_enabled: boolean
+          client_id: string
+          crude_fut_id: string
+          crude_fut_symbol: string
+          id: number
+          lease_until: string | null
+          nifty_fut_id: string
+          nifty_fut_symbol: string
+          paused_reason: string | null
+          telegram_chat_id: string
+          token: string
+          token_saved_at: string | null
+          updated_at: string
+        }
+        Insert: {
+          alerts_enabled?: boolean
+          client_id?: string
+          crude_fut_id?: string
+          crude_fut_symbol?: string
+          id?: number
+          lease_until?: string | null
+          nifty_fut_id?: string
+          nifty_fut_symbol?: string
+          paused_reason?: string | null
+          telegram_chat_id?: string
+          token?: string
+          token_saved_at?: string | null
+          updated_at?: string
+        }
+        Update: {
+          alerts_enabled?: boolean
+          client_id?: string
+          crude_fut_id?: string
+          crude_fut_symbol?: string
+          id?: number
+          lease_until?: string | null
+          nifty_fut_id?: string
+          nifty_fut_symbol?: string
+          paused_reason?: string | null
+          telegram_chat_id?: string
+          token?: string
+          token_saved_at?: string | null
+          updated_at?: string
+        }
+        Relationships: []
+      }
+      desk_state: {
+        Row: {
+          candles: Json
+          chain: Json
+          error: string | null
+          expiry: string | null
+          instrument: string
+          last_closed_t: number | null
+          ltp: number | null
+          status: string
+          updated_at: string
+        }
+        Insert: {
+          candles?: Json
+          chain?: Json
+          error?: string | null
+          expiry?: string | null
+          instrument: string
+          last_closed_t?: number | null
+          ltp?: number | null
+          status?: string
+          updated_at?: string
+        }
+        Update: {
+          candles?: Json
+          chain?: Json
+          error?: string | null
+          expiry?: string | null
+          instrument?: string
+          last_closed_t?: number | null
+          ltp?: number | null
+          status?: string
+          updated_at?: string
+        }
+        Relationships: []
+      }
+      desk_trades: {
+        Row: {
+          data: Json
+          id: string
+          instrument: string
+          opened_at: string
+          status: string
+          updated_at: string
+        }
+        Insert: {
+          data: Json
+          id: string
+          instrument: string
+          opened_at?: string
+          status: string
+          updated_at?: string
+        }
+        Update: {
+          data?: Json
+          id?: string
+          instrument?: string
+          opened_at?: string
+          status?: string
+          updated_at?: string
+        }
+        Relationships: []
+      }
     }
     Views: {
       [_ in never]: never
     }
     Functions: {
-      [_ in never]: never
+      acquire_desk_lease: { Args: { _seconds: number }; Returns: boolean }
     }
     Enums: {
       [_ in never]: never
