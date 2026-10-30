@@ -71,7 +71,7 @@ function AdminPage() {
   const [telegramChatId, setTelegramChatId] = useState("");
   const [alertsEnabled, setAlertsEnabled] = useState(true);
   const [paused, setPaused] = useState<string | null>(null);
-  const [discoveredChats, setDiscoveredChats] = useState<Array<{ id: number; title: string; type: string }>>([]);
+  const [discoveredChats, setDiscoveredChats] = useState<Array<{ id: string; name: string }>>([]);
 
   const loadConfig = async (currentPin: string) => {
     setBusy("load");
@@ -106,7 +106,7 @@ function AdminPage() {
 
   const handleUnlock = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!pin.trim()) return toast.error("Enter your Admin PIN");
+   if (!pin.trim()) { toast.error("Enter your Admin PIN"); return; }
     loadConfig(pin.trim());
   };
 
@@ -185,7 +185,7 @@ function AdminPage() {
   };
 
   const handleTestTg = async () => {
-    if (!telegramChatId.trim()) return toast.error("Enter a Telegram Chat ID first");
+    if (!telegramChatId.trim()) { toast.error("Enter a Telegram Chat ID first"); return; }
     setBusy("test-tg");
     try {
       await fnTgTest({ data: { pin, chatId: telegramChatId.trim() } });
@@ -404,7 +404,7 @@ function AdminPage() {
                         variant="secondary"
                         onClick={() => setTelegramChatId(String(c.id))}
                       >
-                        {c.title} ({c.id})
+                        {c.name} ({c.id})
                       </Button>
                     ))}
                   </div>
