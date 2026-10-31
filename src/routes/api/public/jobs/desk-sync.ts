@@ -7,7 +7,7 @@ export const Route = createFileRoute("/api/public/jobs/desk-sync")({
       POST: async ({ request }) => {
         // Allow authentication using your ADMIN_PIN (e.g. Bearer 5050)
         const token = /^Bearer ([^\s,]+)$/.exec(request.headers.get("authorization") ?? "")?.[1];
-        const adminPin = process.env.ADMIN_PIN;
+        const adminPin = process.env["ADMIN_PIN"];
         const isPinAuthorized = Boolean(adminPin && token && token === adminPin);
 
         if (!isPinAuthorized) {
