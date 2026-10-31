@@ -358,6 +358,7 @@ export type SetupCandidate = {
   evidence: string[];
   blockers: string[];
 };
+
 export function buildSignal(
   dir: "BUY" | "SELL",
   entry: number,
@@ -459,7 +460,8 @@ export function evaluate(closed: Candle[], chain: Strike[], profile: InstrumentP
   const callRejection = last.h >= analysis.callWall && last.c < analysis.callWall && last.c < last.o;
   const putRejection = last.l <= analysis.putWall && last.c > analysis.putWall && last.c > last.o;
   const wallsOverlap = Math.abs(analysis.callWall - analysis.putWall) <= P.overlapBand;
-    const candidates: SetupCandidate[] = [];
+  const candidates: SetupCandidate[] = [];
+
   // Multi-timeframe confluence: HTF structure + 1h FVG hierarchy shift every candidate's score.
   const htfCtx = (dir: "BUY" | "SELL") => {
     const want = dir === "BUY" ? "BULL" : "BEAR";
@@ -477,6 +479,7 @@ export function evaluate(closed: Candle[], chain: Strike[], profile: InstrumentP
     if (blocking) { adj -= 5; bl.push(`Inside opposing 1h ${opp} FVG`); }
     return { adj, ev, bl };
   };
+
   const addCandidate = (setupType: SetupType, dir: "BUY" | "SELL", score: number, evidence: string[], blockers: string[]) => {
     const htf = htfCtx(dir);
     const adjusted = Math.max(0, Math.min(100, score + htf.adj));
@@ -519,6 +522,7 @@ export function evaluate(closed: Candle[], chain: Strike[], profile: InstrumentP
   const advisory = (dir: "BUY" | "SELL") => bias.dir === "NEUTRAL" ? 0 : bias.dir === (dir === "BUY" ? "BULL" : "BEAR") ? 5 : -5;
   const gexBreakoutBonus = analysis.netGex < 0 ? 5 : 0;
   const wallDataBonus = analysis.deltaWeightedWalls ? 5 : 0;
+
   if (bullBreakout) {
     addCandidate("CALL_WALL_BREAKOUT", "BUY", 20 + (hasRecentStructure("BUY") ? 20 : 0) + (callDelta ? 15 : 0) + (volumeExpansion ? 10 : 0) + (oiSupports("BUY") ? 15 : 0) + (analysis.callWallOiChange < 0 ? 10 : 0) + gexBreakoutBonus + advisory("BUY") + wallDataBonus,
       ["Closed above delta-weighted Call Wall", ...(hasRecentStructure("BUY") ? ["Recent bullish 5m CHoCH/BOS"] : []), ...(callDelta ? ["CVD proxy rising"] : []), ...(volumeExpansion ? [`Futures volume ${volumeRatio.toFixed(2)}× its recent average`] : []), ...(oiSupports("BUY") ? [`Futures OI confirms ${futuresParticipation.toLowerCase().replaceAll("_", " ")}`] : []), ...(analysis.callWallOiChange < 0 ? ["Call OI falling near the breached wall"] : []), ...(gexBreakoutBonus ? ["Negative net GEX can amplify directional moves"] : [])],
@@ -726,7 +730,6 @@ export function stepTrade(tr: Trade, c: Candle, ctx: { fvgs: FVG[]; cvdSlope: nu
 
   return next;
 }
-
 
 export function journalStats(trades: Trade[]) {
   const closed = trades.filter((t) => t.status === "CLOSED").sort((a, b) => (a.closedAt ?? 0) - (b.closedAt ?? 0));
