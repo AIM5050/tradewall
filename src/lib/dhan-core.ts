@@ -63,6 +63,13 @@ export async function dhanRequest(data: Input) {
         const j = await post("/marketfeed/ltp", { [inst.futSegment]: [Number(id)] });
         return { ltp: j?.data?.[inst.futSegment]?.[id]?.last_price ?? null };
       }
+      case "spot": {
+        // Generic LTP for any scrip (e.g. NIFTY spot index) used for the futures basis.
+        const seg = String(p["seg"]);
+        const id = String(p["id"]);
+        const j = await post("/marketfeed/ltp", { [seg]: [Number(id)] });
+        return { ltp: j?.data?.[seg]?.[id]?.last_price ?? null };
+      }
       case "optionchain": {
         const cu = inst.chainUnderlying;
         const underlying = { UnderlyingScrip: cu.scrip === "FUT" ? Number(p["securityId"]) : cu.scrip, UnderlyingSeg: cu.seg };
