@@ -401,14 +401,21 @@ export function buildSignal(
   };
 }
 
-export function evaluate(closed: Candle[], chain: Strike[], profile: InstrumentProfile = DEFAULT_PROFILE) {
+export function evaluate(closed: Candle[], chain: Strike[], profile: InstrumentProfile = DEFAULT_PROFILE, now = Date.now()) {
   const P = profile;
   const last = closed[closed.length - 1]!;
   const price = last.c;
   const analysis = analyzeChain(chain, price, P.lot, P.wallOiBand);
   const bias = macroBias(analysis, price, P.maxPainBand);
-  const fvgs = findFVGs(to15m(closed));
-  const loc = locationFilter(price, analysis, fvgs, P.wallZone);
+  const anchors = computeAnchors(closed, P.sessionOpenMin, now);
+  const { f15, f60, all: fvgs } = findFVGsTF(closed);
+  const loc = locationFilter(price, analysis, fvgs, P.wallZone, anchors);
+  const ms15 = marketStructure(to15m(closed));
+  const ms60 = marketStructure(to60m(closed));
+  const trend15 = ms15.trend;
+  const trend60 = ms60.trend;
+  // Strict intraday desk: no fresh entries in the last 50 minutes of the session.
+  const canEnter = entriesOpen(P.id, now);
   const ms = marketStructure(closed);
   const recentEvents = ms.events.filter((e) => e.i >= Math.max(0, closed.length - 3));
   const trigger = recentEvents.at(-1) ?? null;
@@ -453,8 +460,26 @@ export function evaluate(closed: Candle[], chain: Strike[], profile: InstrumentP
   const putRejection = last.l <= analysis.putWall && last.c > analysis.putWall && last.c > last.o;
   const wallsOverlap = Math.abs(analysis.callWall - analysis.putWall) <= P.overlapBand;
     const candidates: SetupCandidate[] = [];
+  // Multi-timeframe confluence: HTF structure + 1h FVG hierarchy shift every candidate's score.
+  const htfCtx = (dir: "BUY" | "SELL") => {
+    const want = dir === "BUY" ? "BULL" : "BEAR";
+    const opp = dir === "BUY" ? "BEAR" : "BULL";
+    let adj = 0;
+    const ev: string[] = [];
+    const bl: string[] = [];
+    if (trend60 === want) { adj += 4; ev.push("1h structure aligned"); }
+    else if (trend60 === opp) { adj -= 4; bl.push("1h structure against"); }
+    if (trend15 === want) { adj += 4; ev.push("15m structure aligned"); }
+    else if (trend15 === opp) { adj -= 4; bl.push("15m structure against"); }
+    const h1 = f60.find((f) => !f.inverted && f.kind === want && price >= f.low && price <= f.high);
+    if (h1) { adj += 5; ev.push(`Inside 1h ${want} FVG ${Math.round(h1.low)}–${Math.round(h1.high)}`); }
+    const blocking = f60.find((f) => !f.inverted && f.kind === opp && price >= f.low && price <= f.high);
+    if (blocking) { adj -= 5; bl.push(`Inside opposing 1h ${opp} FVG`); }
+    return { adj, ev, bl };
+  };
   const addCandidate = (setupType: SetupType, dir: "BUY" | "SELL", score: number, evidence: string[], blockers: string[]) => {
-    const adjusted = Math.max(0, Math.min(100, score));
+    const htf = htfCtx(dir);
+    const adjusted = Math.max(0, Math.min(100, score + htf.adj));
     const required = setupType === "CALL_WALL_BREAKOUT" || setupType === "PUT_WALL_BREAKDOWN" ? 70 : 72;
     
     // Baseline A+ qualification: rule score >= 70 and aligned 5m swing break
@@ -479,10 +504,12 @@ export function evaluate(closed: Candle[], chain: Strike[], profile: InstrumentP
       qualifies, // TRUE for both A+ and AAA+
       evidence: [
         ...evidence,
+        ...htf.ev,
         ...(grade === "AAA+" ? ["AAA+ institutional confluence: Volume + Futures OI aligned"] : []),
       ],
       blockers: [
         ...blockers,
+        ...htf.bl,
         ...(!hasRecentStructure(dir) ? ["No recent aligned 5m swing break"] : []),
         ...(adjusted < required ? [`Rule score below ${required}/100`] : []),
       ],
@@ -511,7 +538,7 @@ export function evaluate(closed: Candle[], chain: Strike[], profile: InstrumentP
   if (nearPut && putRejection) addCandidate("PUT_WALL_REJECTION", "BUY", 15 + 15 + (hasRecentStructure("BUY") ? 20 : 0) + (callDelta ? 15 : 0) + (volumeExpansion ? 10 : 0) + (oiSupports("BUY") ? 10 : 0) + advisory("BUY") + wallDataBonus,
     ["Price rejected the Put Wall and closed back above", ...(hasRecentStructure("BUY") ? ["Recent bullish 5m structure"] : []), ...(callDelta ? ["CVD proxy rising"] : [])], futuresOiChange == null ? ["Futures OI unavailable"] : []);
   const directionEvent = [...recentEvents].reverse().find((e) => (e.dir === "BULL" && callDelta) || (e.dir === "BEAR" && bearDelta));
-  if (directionEvent && loc.inside.some((f) => f.kind === directionEvent.dir)) {
+  if (directionEvent && loc.inside.some((f) => !f.inverted && f.kind === directionEvent.dir)) {
     const dir = directionEvent.dir === "BULL" ? "BUY" : "SELL";
     const cvdAligned = dir === "BUY" ? callDelta : bearDelta;
     addCandidate("FVG_CONTINUATION", dir, 12 + 20 + (cvdAligned ? 15 : 0) + (volumeExpansion ? 10 : 0) + (oiSupports(dir) ? 10 : 0) + advisory(dir) + wallDataBonus,
@@ -525,11 +552,11 @@ export function evaluate(closed: Candle[], chain: Strike[], profile: InstrumentP
   candidates.sort((a, b) => b.score - a.score);
   const bestCandidate = candidates.find((candidate) => candidate.qualifies && candidate.score >= 70);
   let signal: Signal | null = null;
-  if (bestCandidate) {
-   const grade = bestCandidate.grade.startsWith("AAA") ? bestCandidate.grade : "A+";
+  if (bestCandidate && canEnter) {
+    const grade = bestCandidate.grade.startsWith("AAA") ? bestCandidate.grade : "A+";
     signal = buildSignal(bestCandidate.dir, price, ms.swings, fvgs, analysis,
       `${P.label} · ${bestCandidate.setupType.replaceAll("_", " ")} · ${bestCandidate.grade} confluence`,
-      { setupType: bestCandidate.setupType, confidence: bestCandidate.score, grade, evidence: bestCandidate.evidence, instrument: P.id },
+      { setupType: bestCandidate.setupType, confidence: bestCandidate.score, grade, evidence: [...bestCandidate.evidence, ...anchorEvidence(bestCandidate.dir, anchors, price)], instrument: P.id },
       { slBuffer: P.slBuffer, minRisk: P.minRisk, maxRisk: P.maxRisk });
   }
   const regime = wallsOverlap ? "WALL_COMPRESSION" as const : bullBreakout ? "CALL_WALL_BREAKOUT" as const : bearBreakdown ? "PUT_WALL_BREAKDOWN" as const : ms.trend ? "TRENDING" as const : "RANGE" as const;
@@ -541,7 +568,7 @@ export function evaluate(closed: Candle[], chain: Strike[], profile: InstrumentP
     hedging: futuresOiChange != null && (oiSupports("BUY") || oiSupports("SELL")),
     volume: volumeExpansion,
   };
-  return { price, analysis, bias, fvgs, loc, ms, trigger, cvd, cvdSlope, checks, signal, candidates, regime, volumeRatio, futuresOiChange, futuresParticipation, wallsOverlap, profile: P };
+  return { price, analysis, bias, anchors, f15, f60, fvgs, loc, ms, trend15, trend60, entriesOpen: canEnter, trigger, cvd, cvdSlope, checks, signal, candidates, regime, volumeRatio, futuresOiChange, futuresParticipation, wallsOverlap, profile: P };
 }
 export type Evaluation = ReturnType<typeof evaluate>;
 
