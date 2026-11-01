@@ -6,7 +6,20 @@ export const SESSIONS: Record<InstrumentId, { start: number; end: number }> = {
   NIFTY: { start: 9 * 60 + 15, end: 15 * 60 + 35 },
 };
 
-export type SessionWindow = { start: number; end: number };
+export type SessionWindow =
+  | { start: number; end: number }
+  | { sessionStart: number; sessionEnd: number }
+  | InstrumentProfile;
+
+function getStart(s: SessionWindow): number {
+  if ("sessionStart" in s) return s.sessionStart;
+  return s.start;
+}
+
+function getEnd(s: SessionWindow): number {
+  if ("sessionEnd" in s) return s.sessionEnd;
+  return s.end;
+}
 
 /** IST weekday/day guard + window check for any session window (built-in or admin-defined instrument). */
 export function isInSessionFor(s: SessionWindow, nowMs: number): boolean {
@@ -14,7 +27,7 @@ export function isInSessionFor(s: SessionWindow, nowMs: number): boolean {
   const day = ist.getUTCDay();
   if (day === 0 || day === 6) return false;
   const min = ist.getUTCHours() * 60 + ist.getUTCMinutes();
-  return min >= s.start && min <= s.end;
+  return min >= getStart(s) && min <= getEnd(s);
 }
 
 /** IST minutes-from-midnight for a timestamp. */
@@ -30,22 +43,23 @@ export const SQUAREOFF_BUFFER_MIN = 20;
 
 export function entriesOpenFor(s: SessionWindow, nowMs: number): boolean {
   const m = istMinutes(nowMs);
-  return m >= s.start && m <= s.end - ENTRY_BUFFER_MIN;
+  return m >= getStart(s) && m <= getEnd(s) - ENTRY_BUFFER_MIN;
 }
 
 export function squareOffDueFor(s: SessionWindow, nowMs: number): boolean {
-  return istMinutes(nowMs) >= s.end - SQUAREOFF_BUFFER_MIN;
+  return istMinutes(nowMs) >= getEnd(s) - SQUAREOFF_BUFFER_MIN;
 }
 
 /** Human-readable cutoff times (IST) for any session window. */
 export function cutoffLabelsFor(s: SessionWindow): { entriesClose: string; squareOff: string } {
+  const end = getEnd(s);
   const fmt = (min: number) => `${String(Math.floor(min / 60)).padStart(2, "0")}:${String(min % 60).padStart(2, "0")}`;
-  return { entriesClose: fmt(s.end - ENTRY_BUFFER_MIN), squareOff: fmt(s.end - SQUAREOFF_BUFFER_MIN) };
+  return { entriesClose: fmt(end - ENTRY_BUFFER_MIN), squareOff: fmt(end - SQUAREOFF_BUFFER_MIN) };
 }
 
 // ---- Built-in id helpers (fall back to CRUDEOIL for unknown ids) ----
 
-export function sessionFor(id: string): SessionWindow {
+export function sessionFor(id: string): { start: number; end: number } {
   return SESSIONS[id as InstrumentId] ?? SESSIONS.CRUDEOIL;
 }
 export function isInSession(id: string, nowMs: number): boolean {
