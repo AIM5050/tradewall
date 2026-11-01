@@ -1,9 +1,10 @@
 import { M5, type Candle, type Strike } from "./sim";
-import { INSTRUMENTS, type InstrumentId } from "./instruments";
-import { evaluate, openTrade, stepTrade, type Trade } from "./engine";
+import { type InstrumentProfile, DEFAULT_PROFILE } from "./instruments";
+import { evaluate, openTrade, stepTrade, closeTrade, type Trade } from "./engine";
 import { dhanRequest } from "./dhan-core";
-import { isInSession } from "./session";
+import { isInSessionFor, squareOffDueFor } from "./session";
 import { sendTelegram } from "./telegram.server";
+import { type InstrumentRow, type EngineFlags, DEFAULT_FLAGS, BUILTIN_ROWS, profileFromRow } from "./instrument-row";
 
 type Admin = Awaited<typeof import("@/integrations/supabase/client.server")>["supabaseAdmin"];
 
@@ -19,8 +20,13 @@ export async function runDeskSync(db: Admin, now = Date.now()) {
   if (cfg.paused_reason) return { skipped: `paused: ${cfg.paused_reason}` };
   if (!cfg.client_id || !cfg.token) return { skipped: "no Dhan credentials" };
 
-  const open = (Object.keys(INSTRUMENTS) as InstrumentId[]).filter((id) => isInSession(id, now));
-  if (!open.length) return { skipped: "market closed" };
+  // 1. Fetch enabled instruments from the dynamic database table
+  const { data: dbInsts } = await db.from("desk_instruments").select("*").eq("enabled", true).order("sort_order");
+  const rawRows: InstrumentRow[] = (dbInsts && dbInsts.length > 0) ? (dbInsts as unknown as InstrumentRow[]) : BUILTIN_ROWS;
+  const profiles: InstrumentProfile[] = rawRows.map(profileFromRow);
+
+  const openProfiles = profiles.filter((p) => isInSessionFor(p, now));
+  if (!openProfiles.length) return { skipped: "all markets closed" };
 
   const { data: leased } = await db.rpc("acquire_desk_lease", { _seconds: 50 });
   if (!leased) return { skipped: "another run in progress" };
@@ -30,13 +36,21 @@ export async function runDeskSync(db: Admin, now = Date.now()) {
     try { await sendTelegram(cfg.telegram_chat_id, html); } catch (e) { console.error("telegram", e); }
   };
 
+  const flags: EngineFlags = (cfg.engine_flags as EngineFlags | undefined) ?? DEFAULT_FLAGS;
+
   try {
-    for (const id of open) {
-      const P = INSTRUMENTS[id];
-      const futId = id === "NIFTY" ? cfg.nifty_fut_id : cfg.crude_fut_id;
-      if (!futId) { out[id] = "no futures ID"; continue; }
+    for (const P of openProfiles) {
+      const id = P.id;
+      // 200ms throttle to protect Dhan's 10 req/s rate limit
+      await new Promise((r) => setTimeout(r, 200));
+
+      const futId = P.id === "NIFTY" ? (cfg.nifty_fut_id || P.symbolPrefix) : (cfg.crude_fut_id || P.symbolPrefix);
+      const rowFutId = rawRows.find((r) => r.id === id)?.fut_id || futId;
+      if (!rowFutId) { out[id] = "no futures ID"; continue; }
+
       const creds = { clientId: cfg.client_id, token: cfg.token };
-      const payload = { securityId: futId, instrument: id };
+      const payload = { securityId: rowFutId, instrument: id };
+
       try {
         const [intra, ltpRes] = await Promise.all([
           dhanRequest({ ...creds, action: "intraday", payload }) as Promise<{ candles: Candle[] }>,
@@ -56,13 +70,30 @@ export async function runDeskSync(db: Admin, now = Date.now()) {
           ltp: ltpRes.ltp, last_closed_t: lastClosedT, status: "ok", error: null, updated_at: new Date(now).toISOString(),
         });
 
+        // 2. Intraday auto square-off check (no overnight carry)
+        if (squareOffDueFor(P, now)) {
+          const { data: openRow } = await db.from("desk_trades").select("data").eq("instrument", id).eq("status", "OPEN").maybeSingle();
+          if (openRow) {
+            const cur = openRow.data as unknown as Trade;
+            const c = closed.at(-1)!;
+            const exitPrice = ltpRes.ltp ?? c.c;
+            const next = closeTrade(cur, exitPrice, now, "INTRADAY EOD SQUARE-OFF (No overnight carry)");
+            await db.from("desk_trades").update({ data: next as never, status: "CLOSED", updated_at: new Date().toISOString() }).eq("id", cur.id);
+            await notify(`⏰ <b>${id} INTRADAY EOD SQUARE-OFF</b>\nClosed at <code>${exitPrice}</code> before market close.`);
+            out[id] = "eod square-off";
+            continue;
+          }
+        }
+
         // First observation or no new closed candle: record only, never trade on history.
         if (lastClosedT == null || prev?.last_closed_t == null || Number(prev.last_closed_t) === lastClosedT || closed.length <= 20) {
           out[id] = "no new candle"; continue;
         }
-        const ev = evaluate(closed, chain, P);
+
+        const ev = evaluate(closed, chain, P, now, flags);
         const c = closed.at(-1)!;
         const { data: openRow } = await db.from("desk_trades").select("data").eq("instrument", id).eq("status", "OPEN").maybeSingle();
+
         if (openRow) {
           const cur = openRow.data as unknown as Trade;
           const next = stepTrade(cur, c, { fvgs: ev.fvgs, cvdSlope: ev.cvdSlope, swings: ev.ms.swings });
@@ -74,6 +105,7 @@ export async function runDeskSync(db: Admin, now = Date.now()) {
         } else if (ev.signal) {
           const tr = openTrade({ ...ev.signal, instrument: id }, c.t);
           tr.id = `live-${id}-${tr.id}`;
+          tr.contextAtEntry = ev.anchors;
           await db.from("desk_trades").upsert({ id: tr.id, instrument: id, status: "OPEN", data: tr as never, opened_at: new Date(c.t).toISOString() });
           await notify(fmtTrade(tr, `🚨 NEW ${tr.grade} SIGNAL`));
           out[id] = `opened ${tr.dir}`;
