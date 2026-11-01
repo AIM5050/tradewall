@@ -2,8 +2,7 @@ import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import type { Candle, Strike } from "./sim";
 import type { Trade } from "./engine";
-
-const instrument = z.enum(["CRUDEOIL", "NIFTY"]);
+import { type InstrumentRow, type EngineFlags, DEFAULT_FLAGS, BUILTIN_ROWS } from "./instrument-row";
 
 async function admin() {
   return (await import("@/integrations/supabase/client.server")).supabaseAdmin;
@@ -24,17 +23,28 @@ export type DeskFeed = {
   trades: Trade[];
 };
 
-/** Public read of the shared server-side feed. Never returns credentials. */
+/** Public read of available instruments for the dashboard selector. */
+export const getDeskInstruments = createServerFn({ method: "GET" }).handler(async () => {
+  const db = await admin();
+  const { data } = await db.from("desk_instruments").select("*").eq("enabled", true).order("sort_order");
+  return ((data && data.length > 0) ? data : BUILTIN_ROWS) as InstrumentRow[];
+});
+
+/** Public read of the shared server-side feed for any instrument. */
 export const getDeskFeed = createServerFn({ method: "POST" })
-  .inputValidator((d: unknown) => z.object({ instrument }).parse(d))
+  .inputValidator((d: unknown) => z.object({ instrument: z.string().min(1).max(50) }).parse(d))
   .handler(async ({ data }): Promise<DeskFeed> => {
     const db = await admin();
-    const [{ data: st }, { data: cfg }, { data: tr }] = await Promise.all([
+    const [{ data: st }, { data: cfg }, { data: tr }, { data: instRow }] = await Promise.all([
       db.from("desk_state").select("*").eq("instrument", data.instrument).maybeSingle(),
       db.from("desk_config").select("client_id, token, token_saved_at, paused_reason, crude_fut_symbol, nifty_fut_symbol, crude_fut_id, nifty_fut_id").eq("id", 1).maybeSingle(),
       db.from("desk_trades").select("data").eq("instrument", data.instrument).order("opened_at", { ascending: false }).limit(200),
+      db.from("desk_instruments").select("fut_id, fut_symbol").eq("id", data.instrument).maybeSingle(),
     ]);
-    const futId = data.instrument === "NIFTY" ? cfg?.nifty_fut_id : cfg?.crude_fut_id;
+
+    const futId = instRow?.fut_id || (data.instrument === "NIFTY" ? cfg?.nifty_fut_id : cfg?.crude_fut_id);
+    const futSymbol = instRow?.fut_symbol || (data.instrument === "NIFTY" ? cfg?.nifty_fut_symbol : cfg?.crude_fut_symbol) || "";
+
     return {
       candles: (st?.candles as Candle[] | undefined) ?? [],
       chain: (st?.chain as Strike[] | undefined) ?? [],
@@ -46,7 +56,7 @@ export const getDeskFeed = createServerFn({ method: "POST" })
       tokenSavedAt: cfg?.token_saved_at ?? null,
       paused: cfg?.paused_reason ?? null,
       configured: !!(cfg?.client_id && cfg?.token && futId),
-      futSymbol: (data.instrument === "NIFTY" ? cfg?.nifty_fut_symbol : cfg?.crude_fut_symbol) ?? "",
+      futSymbol,
       trades: ((tr ?? []).map((r) => r.data) as unknown as Trade[]).reverse(),
     };
   });
@@ -65,22 +75,41 @@ export const adminLoad = createServerFn({ method: "POST" })
   .handler(async ({ data }) => {
     await checkPin(data.pin);
     const db = await admin();
-    const { data: c } = await db.from("desk_config").select("*").eq("id", 1).single();
+    const [{ data: c }, { data: insts }] = await Promise.all([
+      db.from("desk_config").select("*").eq("id", 1).single(),
+      db.from("desk_instruments").select("*").order("sort_order"),
+    ]);
     return {
-      clientId: c?.client_id ?? "", hasToken: !!c?.token, tokenSavedAt: c?.token_saved_at ?? null,
-      crudeFutId: c?.crude_fut_id ?? "", crudeFutSymbol: c?.crude_fut_symbol ?? "",
-      niftyFutId: c?.nifty_fut_id ?? "", niftyFutSymbol: c?.nifty_fut_symbol ?? "",
-      telegramChatId: c?.telegram_chat_id ?? "", alertsEnabled: c?.alerts_enabled ?? true, paused: c?.paused_reason ?? null,
+      clientId: c?.client_id ?? "",
+      hasToken: !!c?.token,
+      tokenSavedAt: c?.token_saved_at ?? null,
+      crudeFutId: c?.crude_fut_id ?? "",
+      crudeFutSymbol: c?.crude_fut_symbol ?? "",
+      niftyFutId: c?.nifty_fut_id ?? "",
+      niftyFutSymbol: c?.nifty_fut_symbol ?? "",
+      telegramChatId: c?.telegram_chat_id ?? "",
+      alertsEnabled: c?.alerts_enabled ?? true,
+      paused: c?.paused_reason ?? null,
+      engineFlags: (c?.engine_flags as EngineFlags | undefined) ?? DEFAULT_FLAGS,
+      instruments: ((insts && insts.length > 0) ? insts : BUILTIN_ROWS) as InstrumentRow[],
     };
   });
 
 const saveSchema = pinOnly.extend({
   clientId: z.string().max(50),
   token: z.string().max(4000).optional(),
-  crudeFutId: z.string().max(30), crudeFutSymbol: z.string().max(100),
-  niftyFutId: z.string().max(30), niftyFutSymbol: z.string().max(100),
+  crudeFutId: z.string().max(30),
+  crudeFutSymbol: z.string().max(100),
+  niftyFutId: z.string().max(30),
+  niftyFutSymbol: z.string().max(100),
   telegramChatId: z.string().max(40),
   alertsEnabled: z.boolean(),
+  engineFlags: z.object({
+    sessionWindows: z.boolean(),
+    dynamicAtr: z.boolean(),
+    expiryGamma: z.boolean(),
+    strikeMigration: z.boolean(),
+  }).optional(),
 });
 
 export const adminSave = createServerFn({ method: "POST" })
@@ -88,14 +117,45 @@ export const adminSave = createServerFn({ method: "POST" })
   .handler(async ({ data }) => {
     await checkPin(data.pin);
     const db = await admin();
-    const upd: { [k: string]: string | boolean | null } = {
-      client_id: data.clientId.trim(), crude_fut_id: data.crudeFutId.trim(), crude_fut_symbol: data.crudeFutSymbol,
-      nifty_fut_id: data.niftyFutId.trim(), nifty_fut_symbol: data.niftyFutSymbol,
-      telegram_chat_id: data.telegramChatId.trim(), alerts_enabled: data.alertsEnabled,
-      paused_reason: null, updated_at: new Date().toISOString(),
+    const upd: Record<string, unknown> = {
+      client_id: data.clientId.trim(),
+      crude_fut_id: data.crudeFutId.trim(),
+      crude_fut_symbol: data.crudeFutSymbol,
+      nifty_fut_id: data.niftyFutId.trim(),
+      nifty_fut_symbol: data.niftyFutSymbol,
+      telegram_chat_id: data.telegramChatId.trim(),
+      alerts_enabled: data.alertsEnabled,
+      paused_reason: null,
+      updated_at: new Date().toISOString(),
     };
-    if (data.token?.trim()) { upd["token"] = data.token.trim(); upd["token_saved_at"] = new Date().toISOString(); }
+    if (data.token?.trim()) {
+      upd["token"] = data.token.trim();
+      upd["token_saved_at"] = new Date().toISOString();
+    }
+    if (data.engineFlags) {
+      upd["engine_flags"] = data.engineFlags;
+    }
     const { error } = await db.from("desk_config").update(upd as never).eq("id", 1);
+    if (error) throw new Error(error.message);
+    return { ok: true };
+  });
+
+export const adminSaveInstrument = createServerFn({ method: "POST" })
+  .inputValidator((d: unknown) => pinOnly.extend({ row: z.record(z.unknown()) }).parse(d))
+  .handler(async ({ data }) => {
+    await checkPin(data.pin);
+    const db = await admin();
+    const { error } = await db.from("desk_instruments").upsert(data.row as never);
+    if (error) throw new Error(error.message);
+    return { ok: true };
+  });
+
+export const adminDeleteInstrument = createServerFn({ method: "POST" })
+  .inputValidator((d: unknown) => pinOnly.extend({ id: z.string().min(1) }).parse(d))
+  .handler(async ({ data }) => {
+    await checkPin(data.pin);
+    const db = await admin();
+    const { error } = await db.from("desk_instruments").delete().eq("id", data.id);
     if (error) throw new Error(error.message);
     return { ok: true };
   });
@@ -111,7 +171,7 @@ export const adminTestDhan = createServerFn({ method: "POST" })
   });
 
 export const adminLookup = createServerFn({ method: "POST" })
-  .inputValidator((d: unknown) => pinOnly.extend({ instrument }).parse(d))
+  .inputValidator((d: unknown) => pinOnly.extend({ instrument: z.string().min(1) }).parse(d))
   .handler(async ({ data }) => {
     await checkPin(data.pin);
     const { dhanRequest } = await import("./dhan-core");
