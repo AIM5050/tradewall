@@ -18,12 +18,13 @@ export function toTF(candles: Candle[], tfMs: number): Candle[] {
     const bucket = Math.floor(c.t / tfMs) * tfMs;
     if (!cur || cur.t !== bucket) {
       if (cur) out.push(cur);
-      cur = { t: bucket, o: c.o, h: c.h, l: c.l, c: c.c, v: c.v, oi: c.oi };
+      cur = { t: bucket, o: c.o, h: c.h, l: c.l, c: c.c, v: c.v, d: c.d ?? 0, oi: c.oi };
     } else {
       cur.h = Math.max(cur.h, c.h);
       cur.l = Math.min(cur.l, c.l);
       cur.c = c.c;
       cur.v += c.v;
+      cur.d = (cur.d ?? 0) + (c.d ?? 0);
       if (typeof c.oi === "number") cur.oi = c.oi;
     }
   }
@@ -119,64 +120,60 @@ export function computeAnchors(closed: Candle[], sessionOpenMin = 540, nowMs = D
     pdRange = pdh - pdl;
   }
   const todayCandles = byDay.get(todayKey) ?? [];
-  let sessionOpen: number | null = null;
-  let dayHigh: number | null = null;
-  let dayLow: number | null = null;
-  let vwap: number | null = null;
-  let ibHigh: number | null = null;
-  let ibLow: number | null = null;
-  if (todayCandles.length) {
-    sessionOpen = todayCandles[0]!.o;
-    dayHigh = Math.max(...todayCandles.map((c) => c.h));
-    dayLow = Math.min(...todayCandles.map((c) => c.l));
-    let cumVp = 0;
-    let cumV = 0;
-    for (const c of todayCandles) {
-      const typ = (c.h + c.l + c.c) / 3;
-      const v = c.v > 0 ? c.v : 1;
-      cumVp += typ * v;
-      cumV += v;
-    }
-    vwap = cumV > 0 ? Math.round((cumVp / cumV) * 10) / 10 : null;
-    const ibCandles = todayCandles.filter((c) => {
-      const min = istMinutes(c.t);
-      return min >= sessionOpenMin && min < sessionOpenMin + 60;
-    });
-    if (ibCandles.length) {
-      ibHigh = Math.max(...ibCandles.map((c) => c.h));
-      ibLow = Math.min(...ibCandles.map((c) => c.l));
-    }
+  const sessionOpen = todayCandles[0]?.o ?? null;
+  const dayHigh = todayCandles.length ? Math.max(...todayCandles.map((c) => c.h)) : null;
+  const dayLow = todayCandles.length ? Math.min(...todayCandles.map((c) => c.l)) : null;
+
+  const ibCandles = todayCandles.filter((c) => {
+    const m = istMinutes(c.t);
+    return m >= sessionOpenMin && m < sessionOpenMin + 60;
+  });
+  const ibHigh = ibCandles.length ? Math.max(...ibCandles.map((c) => c.h)) : null;
+  const ibLow = ibCandles.length ? Math.min(...ibCandles.map((c) => c.l)) : null;
+
+  let cumPv = 0;
+  let cumV = 0;
+  for (const c of todayCandles) {
+    const typical = (c.h + c.l + c.c) / 3;
+    cumPv += typical * c.v;
+    cumV += c.v;
   }
+  const vwap = cumV > 0 ? Math.round((cumPv / cumV) * 10) / 10 : null;
+
   return { pdh, pdl, pdc, priorDay: priorDayKey, sessionOpen, ibHigh, ibLow, vwap, dayHigh, dayLow, pdRange };
 }
 
 export type TradeContext = SessionAnchors & {
-  netGex: number;
-  callWall: number;
-  putWall: number;
-  maxPain: number;
+  entryPrice: number;
+  entryTime: number;
+  setupType: string;
+  grade: string;
+  score: number;
+  regime: string;
+  bias: string;
   cvdSlope: number;
+  futuresParticipation: string;
   volumeRatio: number;
-  trend15: "BULL" | "BEAR" | "CHOP";
-  trend60: "BULL" | "BEAR" | "CHOP";
 };
 
 export function anchorEvidence(dir: "BUY" | "SELL", a: SessionAnchors, price: number): string[] {
   const ev: string[] = [];
-  if (dir === "BUY") {
-    if (a.pdh != null && Math.abs(price - a.pdh) <= 15) ev.push(`Holding at PDH (${Math.round(a.pdh)})`);
-    if (a.vwap != null && price > a.vwap) ev.push(`Trading above VWAP (${a.vwap})`);
-    if (a.ibHigh != null && price > a.ibHigh) ev.push(`Trading above Initial Balance High (${a.ibHigh})`);
-  } else {
-    if (a.pdl != null && Math.abs(price - a.pdl) <= 15) ev.push(`Holding at PDL (${Math.round(a.pdl)})`);
-    if (a.vwap != null && price < a.vwap) ev.push(`Trading below VWAP (${a.vwap})`);
-    if (a.ibLow != null && price < a.ibLow) ev.push(`Trading below Initial Balance Low (${a.ibLow})`);
+  if (a.pdh != null && a.pdl != null) {
+    if (dir === "BUY" && price > a.pdh) ev.push(`Holding above Previous Day High (${a.pdh})`);
+    if (dir === "SELL" && price < a.pdl) ev.push(`Trading below Previous Day Low (${a.pdl})`);
+  }
+  if (a.vwap != null) {
+    if (dir === "BUY" && price >= a.vwap) ev.push(`Above Intraday VWAP (${a.vwap})`);
+    if (dir === "SELL" && price <= a.vwap) ev.push(`Below Intraday VWAP (${a.vwap})`);
   }
   return ev;
 }
 
 // ---------------- Chain & Bias analysis ----------------
+export type ChainRow = Strike & { gex: number };
+
 export type ChainAnalysis = {
+  rows: ChainRow[];
   callWall: number;
   putWall: number;
   deltaWeightedCallWall?: number;
@@ -192,57 +189,128 @@ export type ChainAnalysis = {
   netGex: number;
   pcr: number;
   atmIv: number;
+  oiShift: number;
+  oiCallWall: number;
+  oiPutWall: number;
 };
 
-export function analyzeChain(chain: Strike[], spot: number, lot = 100, oiBand = 50): ChainAnalysis {
+export function analyzeChain(chain: Strike[], spot: number, lot = 100, wallBand = 50): ChainAnalysis {
   if (!chain.length) {
-    return { callWall: spot + 100, putWall: spot - 100, callWallOi: 0, putWallOi: 0, callWallOiChange: 0, putWallOiChange: 0, maxPain: spot, netGex: 0, pcr: 1, atmIv: 20 };
+    return {
+      rows: [],
+      netGex: 0,
+      callWall: spot + 100,
+      putWall: spot - 100,
+      maxPain: spot,
+      oiShift: 0,
+      pcr: 1,
+      atmIv: 20,
+      oiCallWall: spot + 100,
+      oiPutWall: spot - 100,
+      deltaWeightedWalls: false,
+      callWallOi: 0,
+      putWallOi: 0,
+      callWallOiChange: 0,
+      putWallOiChange: 0,
+    };
   }
-  let maxCallOi = -1; let maxPutOi = -1;
-  let maxCallDeltaOi = -1; let maxPutDeltaOi = -1;
-  let callWall = chain[0]!.strike; let putWall = chain[0]!.strike;
-  let deltaCallWall = callWall; let deltaPutWall = putWall;
-  let callWallOi = 0; let putWallOi = 0;
-  let callWallOiChange = 0; let putWallOiChange = 0;
-  let totalCallOi = 0; let totalPutOi = 0;
-  let netGex = 0;
+
+  const rows: ChainRow[] = chain.map((s) => {
+    const ceOI = s.ceOI ?? (s as unknown as { callOi?: number }).callOi ?? 0;
+    const peOI = s.peOI ?? (s as unknown as { putOi?: number }).putOi ?? 0;
+    const ceGamma = s.ceGamma ?? (s as unknown as { callGamma?: number }).callGamma ?? 0;
+    const peGamma = s.peGamma ?? (s as unknown as { putGamma?: number }).putGamma ?? 0;
+    const ceDelta = s.ceDelta ?? (s as unknown as { callDelta?: number }).callDelta;
+    const peDelta = s.peDelta ?? (s as unknown as { putDelta?: number }).putDelta;
+    const gex = ((ceGamma * ceOI - peGamma * peOI) * spot * spot * 0.01 * lot) / 1e7;
+    return {
+      ...s,
+      ceOI,
+      peOI,
+      ceDelta,
+      peDelta,
+      gex,
+    };
+  });
+
+  const netGex = rows.reduce((a, r) => a + r.gex, 0);
+  const oiCallWall = rows.reduce((b, r) => (r.ceOI > b.ceOI ? r : b), rows[0]!).strike;
+  const oiPutWall = rows.reduce((b, r) => (r.peOI > b.peOI ? r : b), rows[0]!).strike;
+
+  let maxCallOi = -1;
+  let maxPutOi = -1;
+  let maxCallDeltaOi = -1;
+  let maxPutDeltaOi = -1;
+  let callWall = oiCallWall;
+  let putWall = oiPutWall;
+  let deltaCallWall = oiCallWall;
+  let deltaPutWall = oiPutWall;
+  let callWallOi = 0;
+  let putWallOi = 0;
+  let callWallOiChange = 0;
+  let putWallOiChange = 0;
+  let totalCallOi = 0;
+  let totalPutOi = 0;
   let minPain = Number.POSITIVE_INFINITY;
   let maxPain = spot;
   let atmDiff = Number.POSITIVE_INFINITY;
   let atmIv = 20;
 
-  for (const s of chain) {
-    const cOi = s.callOi ?? 0;
-    const pOi = s.putOi ?? 0;
-    const cDelta = Math.abs(s.callDelta ?? 0.5);
-    const pDelta = Math.abs(s.putDelta ?? 0.5);
+  for (const s of rows) {
+    const cOi = s.ceOI;
+    const pOi = s.peOI;
+    const cDelta = Math.abs(s.ceDelta ?? 0.5);
+    const pDelta = Math.abs(s.peDelta ?? 0.5);
     const cDeltaOi = cOi * cDelta;
     const pDeltaOi = pOi * pDelta;
     totalCallOi += cOi;
     totalPutOi += pOi;
-    netGex += ((s.callGex ?? 0) - (s.putGex ?? 0));
 
-    if (cOi > maxCallOi) { maxCallOi = cOi; callWall = s.strike; callWallOi = cOi; callWallOiChange = s.callOiChange ?? 0; }
-    if (pOi > maxPutOi) { maxPutOi = pOi; putWall = s.strike; putWallOi = pOi; putWallOiChange = s.putOiChange ?? 0; }
-    if (cDeltaOi > maxCallDeltaOi) { maxCallDeltaOi = cDeltaOi; deltaCallWall = s.strike; }
-    if (pDeltaOi > maxPutDeltaOi) { maxPutDeltaOi = pDeltaOi; deltaPutWall = s.strike; }
+    if (cOi > maxCallOi) {
+      maxCallOi = cOi;
+      callWall = s.strike;
+      callWallOi = cOi;
+      callWallOiChange = s.ceChg ?? (s as unknown as { callOiChange?: number }).callOiChange ?? 0;
+    }
+    if (pOi > maxPutOi) {
+      maxPutOi = pOi;
+      putWall = s.strike;
+      putWallOi = pOi;
+      putWallOiChange = s.peChg ?? (s as unknown as { putOiChange?: number }).putOiChange ?? 0;
+    }
+    if (cDeltaOi > maxCallDeltaOi) {
+      maxCallDeltaOi = cDeltaOi;
+      deltaCallWall = s.strike;
+    }
+    if (pDeltaOi > maxPutDeltaOi) {
+      maxPutDeltaOi = pDeltaOi;
+      deltaPutWall = s.strike;
+    }
 
     const diff = Math.abs(s.strike - spot);
-    if (diff < atmDiff) { atmDiff = diff; atmIv = s.callIv ?? s.putIv ?? 20; }
+    if (diff < atmDiff) {
+      atmDiff = diff;
+      atmIv = s.ceIv ?? s.peIv ?? (s as unknown as { callIv?: number }).callIv ?? 20;
+    }
 
     let pain = 0;
-    for (const other of chain) {
-      if (other.strike < s.strike) pain += (s.strike - other.strike) * (other.callOi ?? 0) * lot;
-      if (other.strike > s.strike) pain += (other.strike - s.strike) * (other.putOi ?? 0) * lot;
+    for (const other of rows) {
+      if (other.strike < s.strike) pain += (s.strike - other.strike) * other.ceOI * lot;
+      if (other.strike > s.strike) pain += (other.strike - s.strike) * other.peOI * lot;
     }
-    if (pain < minPain) { minPain = pain; maxPain = s.strike; }
+    if (pain < minPain) {
+      minPain = pain;
+      maxPain = s.strike;
+    }
   }
 
   const effectiveCallWall = maxCallDeltaOi > 0 ? deltaCallWall : callWall;
   const effectivePutWall = maxPutDeltaOi > 0 ? deltaPutWall : putWall;
   const pcr = totalCallOi > 0 ? +(totalPutOi / totalCallOi).toFixed(2) : 1;
+  const oiShift = rows.reduce((a, r) => a + (r.peChg ?? 0) - (r.ceChg ?? 0), 0);
 
   return {
+    rows,
     callWall: effectiveCallWall,
     putWall: effectivePutWall,
     deltaWeightedCallWall: deltaCallWall,
@@ -255,9 +323,12 @@ export function analyzeChain(chain: Strike[], spot: number, lot = 100, oiBand = 
     callWallOiChange,
     putWallOiChange,
     maxPain,
-    netGex: Math.round(netGex / 100000) / 100,
+    netGex: Math.round(netGex * 100) / 100,
     pcr,
     atmIv,
+    oiCallWall,
+    oiPutWall,
+    oiShift,
   };
 }
 
@@ -271,7 +342,7 @@ export function macroBias(a: ChainAnalysis, spot: number, maxPainBand = 10): Mac
   if (spot > a.maxPain + maxPainBand) { score += 1; reasons.push(`Price above Max Pain (${a.maxPain})`); }
   else if (spot < a.maxPain - maxPainBand) { score -= 1; reasons.push(`Price below Max Pain (${a.maxPain})`); }
   if (a.pcr > 1.1) { score += 1; reasons.push(`PCR bullish (${a.pcr})`); }
-  else if (a.pcr < 0.85) { score -= 1; reasons.push(`PCR bearish (${a.pcr})`); }
+  else if (a.pcr < 0.9) { score -= 1; reasons.push(`PCR bearish (${a.pcr})`); }
   const dir = score >= 2 ? "BULL" : score <= -2 ? "BEAR" : "NEUTRAL";
   return { dir, score, reasons };
 }
@@ -285,19 +356,20 @@ export function locationFilter(price: number, a: Pick<ChainAnalysis, "callWall" 
   const nearPdh = anchors?.pdh != null && Math.abs(price - anchors.pdh) <= wallZone;
   const nearPdl = anchors?.pdl != null && Math.abs(price - anchors.pdl) <= wallZone;
   const ok = nearCall || nearPut || inside.length > 0 || nearPdh || nearPdl;
-  const labels: string[] = [];
-  if (nearCall) labels.push(`Call Wall ${a.callWall}`);
-  if (nearPut) labels.push(`Put Wall ${a.putWall}`);
-  if (nearPdh) labels.push(`PDH ${Math.round(anchors!.pdh!)}`);
-  if (nearPdl) labels.push(`PDL ${Math.round(anchors!.pdl!)}`);
-  if (inside.length) labels.push(`${inside[0]!.tf ?? "15m"} ${inside[0]!.kind} FVG`);
-  return { ok, nearWall: nearCall ? "CALL" : nearPut ? "PUT" : null, inside, label: labels.join(" · ") || "none" };
+  const label = nearCall ? `Near Call Wall (${a.callWall})`
+    : nearPut ? `Near Put Wall (${a.putWall})`
+    : nearPdh ? `Near PDH (${anchors!.pdh})`
+    : nearPdl ? `Near PDL (${anchors!.pdl})`
+    : inside[0] ? `Inside ${inside[0].tf ?? "15m"} ${inside[0].kind} FVG`
+    : "Mid-range";
+  return { ok, nearWall: nearCall ? "CALL" : nearPut ? "PUT" : null, inside, label };
 }
 
 export type Swing = { i: number; t: number; price: number; kind: "H" | "L" };
-export type StructureEvent = { i: number; t: number; type: "CHoCH" | "BOS"; dir: "BULL" | "BEAR"; price: number };
+export type StructEvent = { i: number; t: number; type: "CHoCH" | "BOS"; dir: "BULL" | "BEAR"; level: number; price: number };
+export type StructureEvent = StructEvent;
 
-export function marketStructure(candles: Candle[]): { swings: Swing[]; events: StructureEvent[]; trend: "BULL" | "BEAR" | "CHOP" } {
+export function marketStructure(candles: Candle[]): { swings: Swing[]; events: StructEvent[]; trend: "BULL" | "BEAR" | "CHOP" } {
   const swings: Swing[] = [];
   for (let i = 2; i < candles.length - 2; i++) {
     const c = candles[i]!;
@@ -308,7 +380,7 @@ export function marketStructure(candles: Candle[]): { swings: Swing[]; events: S
       swings.push({ i, t: c.t, price: c.l, kind: "L" });
     }
   }
-  const events: StructureEvent[] = [];
+  const events: StructEvent[] = [];
   let lastH: Swing | null = null;
   let lastL: Swing | null = null;
   let trend: "BULL" | "BEAR" | "CHOP" = "CHOP";
@@ -321,11 +393,11 @@ export function marketStructure(candles: Candle[]): { swings: Swing[]; events: S
       if (s.kind === "L") lastL = s;
     }
     if (lastH && c.c > lastH.price && lastH.i < i) {
-      events.push({ i, t: c.t, type: trend === "BEAR" ? "CHoCH" : "BOS", dir: "BULL", price: lastH.price });
+      events.push({ i, t: c.t, type: trend === "BEAR" ? "CHoCH" : "BOS", dir: "BULL", level: lastH.price, price: lastH.price });
       trend = "BULL";
       lastH = null;
     } else if (lastL && c.c < lastL.price && lastL.i < i) {
-      events.push({ i, t: c.t, type: trend === "BULL" ? "CHoCH" : "BOS", dir: "BEAR", price: lastL.price });
+      events.push({ i, t: c.t, type: trend === "BULL" ? "CHoCH" : "BOS", dir: "BEAR", level: lastL.price, price: lastL.price });
       trend = "BEAR";
       lastL = null;
     }
@@ -334,48 +406,55 @@ export function marketStructure(candles: Candle[]): { swings: Swing[]; events: S
 }
 
 export function cvdSeries(candles: Candle[]): number[] {
-  const series: number[] = [];
-  let cum = 0;
+  const out: number[] = [];
+  let sum = 0;
   for (const c of candles) {
-    const rng = Math.max(0.01, c.h - c.l);
-    const frac = (c.c - c.l) / rng;
-    cum += (2 * frac - 1) * c.v;
-    series.push(cum);
+    const range = Math.max(1e-9, c.h - c.l);
+    const buyFrac = (c.c - c.l) / range;
+    const delta = (2 * buyFrac - 1) * c.v;
+    sum += delta;
+    out.push(sum);
   }
-  return series;
+  return out;
 }
 
 export function slope(arr: number[], n = 5): number {
   if (arr.length < n) return 0;
-  const s = arr.slice(-n);
-  return +(s[s.length - 1]! - s[0]!).toFixed(1);
+  const slice = arr.slice(-n);
+  const xMean = (n - 1) / 2;
+  const yMean = slice.reduce((a, b) => a + b, 0) / n;
+  let num = 0; let den = 0;
+  for (let i = 0; i < n; i++) { num += (i - xMean) * (slice[i]! - yMean); den += (i - xMean) ** 2; }
+  return den ? num / den : 0;
 }
 
-// ---------------- Signal generation ----------------
 export type Signal = {
+  id: string;
   dir: "BUY" | "SELL";
   entry: number;
   sl: number;
   t1: number;
   t2: number;
   risk: number;
+  rrT1: number;
+  rrT2: number;
   setup: string;
-  setupType: SetupType;
-  confidence: number;
-  grade: "A+" | "AAA+" | "AAA";
-  evidence: string[];
+  setupType?: SetupType;
+  confidence?: number;
+  grade?: "A+" | "AAA+";
+  evidence?: string[];
   instrument?: string;
+  contextAtEntry?: SessionAnchors;
   slBuffer?: number;
-  contextAtEntry?: SessionAnchors | null;
 };
 
 export type SetupType =
-  | "CALL_WALL_BREAKOUT"
+  | "CALL_WALL_SQUEEZE_BREAKOUT"
   | "PUT_WALL_BREAKDOWN"
-  | "CALL_WALL_RETEST"
-  | "PUT_WALL_RETEST"
-  | "CALL_WALL_REJECTION"
-  | "PUT_WALL_REJECTION"
+  | "CALL_WALL_BREAKOUT_RETEST"
+  | "PUT_WALL_BREAKDOWN_RETEST"
+  | "DEFENDED_CALL_WALL_REVERSAL"
+  | "DEFENDED_PUT_WALL_REVERSAL"
   | "FVG_CONTINUATION"
   | "STRUCTURE_CONTINUATION";
 
@@ -383,7 +462,7 @@ export type SetupCandidate = {
   setupType: SetupType;
   dir: "BUY" | "SELL";
   score: number;
-  grade: "WATCH" | "A" | "A+" | "AAA+" | "AAA";
+  grade: "AAA" | "A+" | "B" | "WATCH";
   qualifies: boolean;
   evidence: string[];
   blockers: string[];
@@ -400,33 +479,33 @@ export function buildSignal(
   limits: { slBuffer: number; minRisk: number; maxRisk: number } = { slBuffer: SL_BUFFER, minRisk: 4, maxRisk: 60 },
 ): Signal | null {
   const bull = dir === "BUY";
-  const pivot = [...swings].reverse().find((s) => (bull ? s.kind === "L" && s.price < entry : s.kind === "H" && s.price > entry));
-  if (!pivot) return null;
-  const sl = bull ? pivot.price - limits.slBuffer : pivot.price + limits.slBuffer;
-  const risk = Math.abs(entry - sl);
-  if (risk < limits.minRisk || risk > limits.maxRisk) return null;
-  const sign = bull ? 1 : -1;
-  const rrT = entry + sign * T1_RR * risk;
-  const fvgEdge = fvgs
-    .map((f) => (bull ? f.low : f.high))
-    .filter((p) => (p - entry) * sign >= risk && (p - entry) * sign < T1_RR * risk)
-    .sort((x, y) => (x - y) * sign)[0];
-  const t1 = fvgEdge ?? rrT;
-  const opposing = bull ? a.callWall : a.putWall;
-  const t2 =
-    (a.maxPain - t1) * sign > risk * 0.5 ? a.maxPain : (opposing - t1) * sign > 0 ? opposing : entry + sign * 3 * risk;
+  const recentSwing = [...swings].reverse().find((s) => (bull ? s.kind === "L" && s.price < entry : s.kind === "H" && s.price > entry));
+  const pivot = recentSwing ? recentSwing.price : bull ? entry - 15 : entry + 15;
+  const rawRisk = bull ? entry - pivot + limits.slBuffer : pivot - entry + limits.slBuffer;
+  const risk = Math.min(limits.maxRisk, Math.max(limits.minRisk, Math.round(rawRisk * 10) / 10));
+  const sl = Math.round((bull ? entry - risk : entry + risk) * 10) / 10;
+  const oppWall = bull ? a.callWall : a.putWall;
+  const wallDist = Math.abs(oppWall - entry);
+  const t1 = Math.round((bull ? entry + Math.max(risk * T1_RR, Math.min(risk * 2, wallDist > risk ? wallDist : risk * T1_RR)) : entry - Math.max(risk * T1_RR, Math.min(risk * 2, wallDist > risk ? wallDist : risk * T1_RR))) * 10) / 10;
+  const t2 = Math.round((bull ? Math.max(t1 + risk, a.maxPain > entry ? a.maxPain : entry + risk * 2.5) : Math.min(t1 - risk, a.maxPain < entry ? a.maxPain : entry - risk * 2.5)) * 10) / 10;
+  const rrT1 = Math.round((Math.abs(t1 - entry) / risk) * 10) / 10;
+  const rrT2 = Math.round((Math.abs(t2 - entry) / risk) * 10) / 10;
+
   return {
+    id: `${Date.now()}-${dir}`,
     dir,
     entry,
     sl,
-    t1: Math.round(t1),
-    t2: Math.round(t2),
+    t1,
+    t2,
     risk,
+    rrT1,
+    rrT2,
     setup,
-    setupType: metadata.setupType ?? "STRUCTURE_CONTINUATION",
-    confidence: metadata.confidence ?? 65,
-    grade: metadata.grade ?? "A+",
-    evidence: metadata.evidence ?? [],
+    ...(metadata.setupType ? { setupType: metadata.setupType } : {}),
+    ...(metadata.confidence ? { confidence: metadata.confidence } : {}),
+    ...(metadata.grade ? { grade: metadata.grade } : {}),
+    ...(metadata.evidence ? { evidence: metadata.evidence } : {}),
     ...(metadata.instrument ? { instrument: metadata.instrument } : {}),
     ...(metadata.contextAtEntry ? { contextAtEntry: metadata.contextAtEntry } : {}),
     slBuffer: limits.slBuffer,
@@ -453,7 +532,7 @@ export function evaluate(
   const ms60 = marketStructure(to60m(closed));
   const trend15 = ms15.trend;
   const trend60 = ms60.trend;
-  
+
   // Strict intraday desk: no fresh entries in the last 50 minutes of the session.
   const canEnter = entriesOpen(P.id, now);
   const ms = marketStructure(closed);
@@ -478,14 +557,8 @@ export function evaluate(
     : futuresOiChange < 0 && futuresPriceChange > 0 ? "SHORT_COVERING" as const
     : futuresOiChange < 0 && futuresPriceChange < 0 ? "LONG_UNWINDING" as const
     : "FLAT" as const;
-  const oiSupports = (dir: "BUY" | "SELL") => dir === "BUY"
-    ? futuresParticipation === "LONG_BUILDUP" || futuresParticipation === "SHORT_COVERING"
-    : futuresParticipation === "SHORT_BUILDUP" || futuresParticipation === "LONG_UNWINDING";
-  const callDelta = cvdSlope > 0;
-  const bearDelta = cvdSlope < 0;
-  const hasRecentStructure = (dir: "BUY" | "SELL") => recentEvents.some((e) => e.dir === (dir === "BUY" ? "BULL" : "BEAR"));
 
-  // Dynamic ATR calculation
+  // Dynamic ATR Stop Sizing
   let effectiveSlBuffer = P.slBuffer;
   if (flags.dynamicAtr && closed.length >= P.atrPeriod) {
     const trs = closed.slice(-P.atrPeriod).map((c, idx, arr) => {
@@ -506,9 +579,9 @@ export function evaluate(
   const hasWriterMigration = (dir: "BUY" | "SELL") => {
     if (!flags.strikeMigration || chain.length < 3) return false;
     if (dir === "BUY") {
-      return analysis.callWallOiChange < 0 && chain.some((s) => s.strike > analysis.callWall && (s.callOiChange ?? 0) > 0);
+      return analysis.callWallOiChange < 0 && chain.some((s) => s.strike > analysis.callWall && (s.ceChg ?? (s as unknown as { callOiChange?: number }).callOiChange ?? 0) > 0);
     } else {
-      return analysis.putWallOiChange < 0 && chain.some((s) => s.strike < analysis.putWall && (s.putOiChange ?? 0) > 0);
+      return analysis.putWallOiChange < 0 && chain.some((s) => s.strike < analysis.putWall && (s.peChg ?? (s as unknown as { putOiChange?: number }).putOiChange ?? 0) > 0);
     }
   };
 
@@ -517,7 +590,6 @@ export function evaluate(
     if (!flags.expiryGamma) return false;
     const ist = new Date(now + 330 * 60000);
     const day = ist.getUTCDay();
-    // Thursday (4) for NSE Nifty, Friday (5) or MCX expiry for Crude
     const isExpiryDay = (P.exchange === "NSE" && day === 4) || (P.exchange === "MCX" && day === 5);
     return isExpiryDay && minNow >= 780; // After 13:00 IST
   };
@@ -530,6 +602,7 @@ export function evaluate(
     const before = i === 0 ? closed[Math.max(0, closed.length - 7)] : a[i - 1];
     return before != null && before.c >= analysis.putWall && c.c < analysis.putWall;
   });
+  const hasRecentStructure = (dir: "BUY" | "SELL") => recentEvents.some((event) => (dir === "BUY" ? event.dir === "BULL" : event.dir === "BEAR"));
   const bullBreakout = last.c > analysis.callWall && (crossedCallWall || hasRecentStructure("BUY"));
   const bearBreakdown = last.c < analysis.putWall && (crossedPutWall || hasRecentStructure("SELL"));
   const bullRetest = !bullBreakout && last.c > analysis.callWall && last.l <= analysis.callWall + P.retestBand && closed.slice(-7, -1).some((c) => c.c > analysis.callWall);
@@ -568,74 +641,70 @@ export function evaluate(
       if (inPrimeWindow) { adjusted += 3; extraEv.push("Prime session window active"); }
       else { adjusted -= 8; extraBl.push("Outside prime session window (lunch chop / off-hours)"); }
     }
-    if (hasWriterMigration(dir)) {
-      adjusted += 6;
-      extraEv.push("Multi-strike writer migration confirms institutional retreat");
-    }
-    if (isExpiryWindow()) {
-      adjusted += 5;
-      extraEv.push("Expiry day afternoon gamma acceleration");
-    }
+    if (hasWriterMigration(dir)) { adjusted += 6; extraEv.push("Multi-strike writer migration confirmed"); }
+    if (isExpiryWindow()) { adjusted += 5; extraEv.push("0DTE expiry gamma squeeze active"); }
 
-    adjusted = Math.max(0, Math.min(100, adjusted));
-    const required = setupType === "CALL_WALL_BREAKOUT" || setupType === "PUT_WALL_BREAKDOWN" ? 70 : 72;
-    const qualifies = adjusted >= required && hasRecentStructure(dir);
-    const hasInstitutionalProof = futuresOiChange != null && oiSupports(dir) && volumeExpansion;
-    const grade: "WATCH" | "A" | "A+" | "AAA+" = 
-      qualifies && adjusted >= 82 && hasInstitutionalProof 
-        ? "AAA+" 
-        : qualifies 
-          ? "A+" 
-          : adjusted >= 60 
-            ? "A" 
+    const finalScore = Math.max(0, Math.min(99, adjusted));
+    const qualifies = score >= 70 && hasRecentStructure(dir);
+    const grade: "AAA" | "A+" | "B" | "WATCH" =
+      finalScore >= 82 && volumeExpansion && (futuresParticipation === "LONG_BUILDUP" || futuresParticipation === "SHORT_COVERING" || futuresParticipation === "SHORT_BUILDUP" || futuresParticipation === "LONG_UNWINDING")
+        ? "AAA"
+        : qualifies
+          ? "A+"
+          : finalScore >= 60
+            ? "B"
             : "WATCH";
 
     candidates.push({
       setupType,
       dir,
-      score: adjusted,
+      score: finalScore,
       grade,
       qualifies,
-      evidence: [
-        ...evidence,
-        ...htf.ev,
-        ...extraEv,
-        ...(grade === "AAA+" ? ["AAA+ institutional confluence: Volume + Futures OI aligned"] : []),
-      ],
-      blockers: [
-        ...blockers,
-        ...htf.bl,
-        ...extraBl,
-        ...(!hasRecentStructure(dir) ? ["No recent aligned 5m swing break"] : []),
-        ...(adjusted < required ? [`Rule score below ${required}/100`] : []),
-      ],
+      evidence: [...evidence, ...htf.ev, ...extraEv],
+      blockers: [...blockers, ...htf.bl, ...extraBl],
     });
   };
 
-  const advisory = (dir: "BUY" | "SELL") => bias.dir === "NEUTRAL" ? 0 : bias.dir === (dir === "BUY" ? "BULL" : "BEAR") ? 5 : -5;
-  const gexBreakoutBonus = analysis.netGex < 0 ? 5 : 0;
-  const wallDataBonus = analysis.deltaWeightedWalls ? 5 : 0;
+  const callDelta = cvdSlope > 0;
+  const bearDelta = cvdSlope < 0;
+  const oiSupports = (dir: "BUY" | "SELL") => dir === "BUY" ? futuresParticipation === "LONG_BUILDUP" || futuresParticipation === "SHORT_COVERING" : futuresParticipation === "SHORT_BUILDUP" || futuresParticipation === "LONG_UNWINDING";
+  const advisory = (dir: "BUY" | "SELL") => dir === "BUY" ? (bias.dir === "BULL" ? 10 : bias.dir === "BEAR" ? -8 : 0) : (bias.dir === "BEAR" ? 10 : bias.dir === "BULL" ? -8 : 0);
+  const wallDataBonus = analysis.deltaWeightedWalls ? 6 : 0;
 
   if (bullBreakout) {
-    addCandidate("CALL_WALL_BREAKOUT", "BUY", 20 + (hasRecentStructure("BUY") ? 20 : 0) + (callDelta ? 15 : 0) + (volumeExpansion ? 10 : 0) + (oiSupports("BUY") ? 15 : 0) + (analysis.callWallOiChange < 0 ? 10 : 0) + gexBreakoutBonus + advisory("BUY") + wallDataBonus,
-      ["Closed above delta-weighted Call Wall", ...(hasRecentStructure("BUY") ? ["Recent bullish 5m CHoCH/BOS"] : []), ...(callDelta ? ["CVD proxy rising"] : []), ...(volumeExpansion ? [`Futures volume ${volumeRatio.toFixed(2)}× its recent average`] : []), ...(oiSupports("BUY") ? [`Futures OI confirms ${futuresParticipation.toLowerCase().replaceAll("_", " ")}`] : []), ...(analysis.callWallOiChange < 0 ? ["Call OI falling near the breached wall"] : []), ...(gexBreakoutBonus ? ["Negative net GEX can amplify directional moves"] : [])],
-      [...(futuresOiChange == null ? ["Futures OI confirmation unavailable"] : !oiSupports("BUY") ? ["Futures OI does not confirm bullish participation"] : []), ...(analysis.callWallOiChange >= 0 ? ["Call OI reduction not observed at the wall"] : []), ...(!volumeExpansion ? ["No futures-volume expansion"] : [])]);
+    addCandidate("CALL_WALL_SQUEEZE_BREAKOUT", "BUY", 18 + 20 + (callDelta ? 15 : 0) + (volumeExpansion ? 12 : 0) + (oiSupports("BUY") ? 12 : 0) + (analysis.callWallOiChange < 0 ? 8 : 0) + advisory("BUY") + wallDataBonus,
+      ["Price broke above Call Wall", ...(crossedCallWall ? ["Direct 5m breakout candle through wall"] : ["Recent bullish CHoCH/BOS above wall"]), ...(callDelta ? ["CVD proxy slope positive"] : []), ...(volumeExpansion ? ["Volume expansion >= 1.25x average"] : []), ...(oiSupports("BUY") ? [`Futures OI: ${futuresParticipation.toLowerCase().replaceAll("_", " ")}`] : []), ...(analysis.callWallOiChange < 0 ? ["Call wall OI unwinding"] : [])],
+      [...(callDelta ? [] : ["CVD slope is not yet positive"]), ...(volumeExpansion ? [] : ["Awaiting volume expansion"])]);
   }
   if (bearBreakdown) {
-    addCandidate("PUT_WALL_BREAKDOWN", "SELL", 20 + (hasRecentStructure("SELL") ? 20 : 0) + (bearDelta ? 15 : 0) + (volumeExpansion ? 10 : 0) + (oiSupports("SELL") ? 15 : 0) + (analysis.putWallOiChange < 0 ? 10 : 0) + gexBreakoutBonus + advisory("SELL") + wallDataBonus,
-      ["Closed below delta-weighted Put Wall", ...(hasRecentStructure("SELL") ? ["Recent bearish 5m CHoCH/BOS"] : []), ...(bearDelta ? ["CVD proxy falling"] : []), ...(volumeExpansion ? [`Futures volume ${volumeRatio.toFixed(2)}× its recent average`] : []), ...(oiSupports("SELL") ? [`Futures OI confirms ${futuresParticipation.toLowerCase().replaceAll("_", " ")}`] : []), ...(analysis.putWallOiChange < 0 ? ["Put OI falling near the breached wall"] : []), ...(gexBreakoutBonus ? ["Negative net GEX can amplify directional moves"] : [])],
-      [...(futuresOiChange == null ? ["Futures OI confirmation unavailable"] : !oiSupports("SELL") ? ["Futures OI does not confirm bearish participation"] : []), ...(analysis.putWallOiChange >= 0 ? ["Put OI reduction not observed at the wall"] : []), ...(!volumeExpansion ? ["No futures-volume expansion"] : [])]);
+    addCandidate("PUT_WALL_BREAKDOWN", "SELL", 18 + 20 + (bearDelta ? 15 : 0) + (volumeExpansion ? 12 : 0) + (oiSupports("SELL") ? 12 : 0) + (analysis.putWallOiChange < 0 ? 8 : 0) + advisory("SELL") + wallDataBonus,
+      ["Price broke below Put Wall", ...(crossedPutWall ? ["Direct 5m breakdown candle through wall"] : ["Recent bearish CHoCH/BOS below wall"]), ...(bearDelta ? ["CVD proxy slope negative"] : []), ...(volumeExpansion ? ["Volume expansion >= 1.25x average"] : []), ...(oiSupports("SELL") ? [`Futures OI: ${futuresParticipation.toLowerCase().replaceAll("_", " ")}`] : []), ...(analysis.putWallOiChange < 0 ? ["Put wall OI unwinding"] : [])],
+      [...(bearDelta ? [] : ["CVD slope is not yet negative"]), ...(volumeExpansion ? [] : ["Awaiting volume expansion"])]);
   }
-  if (bullRetest) addCandidate("CALL_WALL_RETEST", "BUY", 18 + (hasRecentStructure("BUY") ? 20 : 0) + (callDelta ? 15 : 0) + (volumeExpansion ? 8 : 0) + (oiSupports("BUY") ? 15 : 0) + (analysis.callWallOiChange < 0 ? 8 : 0) + gexBreakoutBonus + advisory("BUY") + wallDataBonus,
-    ["Price retested and held above the Call Wall", ...(hasRecentStructure("BUY") ? ["Recent bullish 5m structure"] : []), ...(callDelta ? ["CVD proxy rising"] : []), ...(oiSupports("BUY") ? [`Futures OI: ${futuresParticipation.toLowerCase().replaceAll("_", " ")}`] : [])], futuresOiChange == null ? ["Futures OI unavailable"] : []);
-  if (bearRetest) addCandidate("PUT_WALL_RETEST", "SELL", 18 + (hasRecentStructure("SELL") ? 20 : 0) + (bearDelta ? 15 : 0) + (volumeExpansion ? 8 : 0) + (oiSupports("SELL") ? 15 : 0) + (analysis.putWallOiChange < 0 ? 8 : 0) + gexBreakoutBonus + advisory("SELL") + wallDataBonus,
-    ["Price retested and held below the Put Wall", ...(hasRecentStructure("SELL") ? ["Recent bearish 5m structure"] : []), ...(bearDelta ? ["CVD proxy falling"] : []), ...(oiSupports("SELL") ? [`Futures OI: ${futuresParticipation.toLowerCase().replaceAll("_", " ")}`] : [])], futuresOiChange == null ? ["Futures OI unavailable"] : []);
-  if (nearCall && callRejection) addCandidate("CALL_WALL_REJECTION", "SELL", 15 + 15 + (hasRecentStructure("SELL") ? 20 : 0) + (bearDelta ? 15 : 0) + (volumeExpansion ? 10 : 0) + (oiSupports("SELL") ? 10 : 0) + advisory("SELL") + wallDataBonus,
-    ["Price rejected the Call Wall and closed back below", ...(hasRecentStructure("SELL") ? ["Recent bearish 5m structure"] : []), ...(bearDelta ? ["CVD proxy falling"] : [])], futuresOiChange == null ? ["Futures OI unavailable"] : []);
-  if (nearPut && putRejection) addCandidate("PUT_WALL_REJECTION", "BUY", 15 + 15 + (hasRecentStructure("BUY") ? 20 : 0) + (callDelta ? 15 : 0) + (volumeExpansion ? 10 : 0) + (oiSupports("BUY") ? 10 : 0) + advisory("BUY") + wallDataBonus,
-    ["Price rejected the Put Wall and closed back above", ...(hasRecentStructure("BUY") ? ["Recent bullish 5m structure"] : []), ...(callDelta ? ["CVD proxy rising"] : [])], futuresOiChange == null ? ["Futures OI unavailable"] : []);
-  const directionEvent = [...recentEvents].reverse().find((e) => (e.dir === "BULL" && callDelta) || (e.dir === "BEAR" && bearDelta));
-  if (directionEvent && loc.inside.some((f) => !f.inverted && f.kind === directionEvent.dir)) {
+  if (bullRetest) {
+    addCandidate("CALL_WALL_BREAKOUT_RETEST", "BUY", 16 + 20 + (callDelta ? 15 : 0) + (hasRecentStructure("BUY") ? 12 : 0) + (volumeExpansion ? 10 : 0) + (oiSupports("BUY") ? 10 : 0) + advisory("BUY") + wallDataBonus,
+      ["Price retested broken Call Wall zone", ...(hasRecentStructure("BUY") ? ["Bullish 5m structure confirmation"] : []), ...(callDelta ? ["CVD proxy slope positive"] : []), ...(volumeExpansion ? ["Volume expansion >= 1.25x average"] : []), ...(oiSupports("BUY") ? [`Futures OI: ${futuresParticipation.toLowerCase().replaceAll("_", " ")}`] : [])],
+      [...(hasRecentStructure("BUY") ? [] : ["Awaiting aligned 5m CHoCH/BOS confirmation"])]);
+  }
+  if (bearRetest) {
+    addCandidate("PUT_WALL_BREAKDOWN_RETEST", "SELL", 16 + 20 + (bearDelta ? 15 : 0) + (hasRecentStructure("SELL") ? 12 : 0) + (volumeExpansion ? 10 : 0) + (oiSupports("SELL") ? 10 : 0) + advisory("SELL") + wallDataBonus,
+      ["Price retested broken Put Wall zone", ...(hasRecentStructure("SELL") ? ["Bearish 5m structure confirmation"] : []), ...(bearDelta ? ["CVD proxy slope negative"] : []), ...(volumeExpansion ? ["Volume expansion >= 1.25x average"] : []), ...(oiSupports("SELL") ? [`Futures OI: ${futuresParticipation.toLowerCase().replaceAll("_", " ")}`] : [])],
+      [...(hasRecentStructure("SELL") ? [] : ["Awaiting aligned 5m CHoCH/BOS confirmation"])]);
+  }
+  if (nearCall && (callRejection || bias.dir === "BEAR")) {
+    addCandidate("DEFENDED_CALL_WALL_REVERSAL", "SELL", 16 + 18 + (bearDelta ? 15 : 0) + (hasRecentStructure("SELL") ? 15 : 0) + (volumeExpansion ? 8 : 0) + (oiSupports("SELL") ? 8 : 0) + advisory("SELL") + wallDataBonus,
+      ["Price is rejecting Call Wall resistance", ...(hasRecentStructure("SELL") ? ["Bearish 5m CHoCH/BOS trigger"] : []), ...(bearDelta ? ["CVD proxy confirms absorption / selling"] : []), ...(oiSupports("SELL") ? [`Futures OI: ${futuresParticipation.toLowerCase().replaceAll("_", " ")}`] : [])],
+      [...(hasRecentStructure("SELL") ? [] : ["Awaiting bearish 5m CHoCH/BOS trigger"])]);
+  }
+  if (nearPut && (putRejection || bias.dir === "BULL")) {
+    addCandidate("DEFENDED_PUT_WALL_REVERSAL", "BUY", 16 + 18 + (callDelta ? 15 : 0) + (hasRecentStructure("BUY") ? 15 : 0) + (volumeExpansion ? 8 : 0) + (oiSupports("BUY") ? 8 : 0) + advisory("BUY") + wallDataBonus,
+      ["Price is defending Put Wall support", ...(hasRecentStructure("BUY") ? ["Bullish 5m CHoCH/BOS trigger"] : []), ...(callDelta ? ["CVD proxy confirms absorption / buying"] : []), ...(oiSupports("BUY") ? [`Futures OI: ${futuresParticipation.toLowerCase().replaceAll("_", " ")}`] : [])],
+      [...(hasRecentStructure("BUY") ? [] : ["Awaiting bullish 5m CHoCH/BOS trigger"])]);
+  }
+
+  const directionEvent = recentEvents.at(-1);
+  if (loc.inside.length && directionEvent) {
     const dir = directionEvent.dir === "BULL" ? "BUY" : "SELL";
     const cvdAligned = dir === "BUY" ? callDelta : bearDelta;
     addCandidate("FVG_CONTINUATION", dir, 12 + 20 + (cvdAligned ? 15 : 0) + (volumeExpansion ? 10 : 0) + (oiSupports(dir) ? 10 : 0) + advisory(dir) + wallDataBonus,
@@ -646,6 +715,7 @@ export function evaluate(
     addCandidate("STRUCTURE_CONTINUATION", dir, 12 + 20 + 15 + (volumeExpansion ? 10 : 0) + (oiSupports(dir) ? 10 : 0) + advisory(dir) + wallDataBonus,
       [`Recent ${directionEvent.dir.toLowerCase()} 5m CHoCH/BOS`, `At a wall/FVG location: ${loc.label}`, "CVD proxy aligned with structure", ...(oiSupports(dir) ? [`Futures OI: ${futuresParticipation.toLowerCase().replaceAll("_", " ")}`] : [])], futuresOiChange == null ? ["Futures OI unavailable"] : []);
   }
+
   candidates.sort((a, b) => b.score - a.score);
   const bestCandidate = candidates.find((candidate) => candidate.qualifies && candidate.score >= 70);
   let signal: Signal | null = null;
@@ -698,7 +768,6 @@ export type Trade = Signal & {
   points?: number;
   rr?: number;
   autopsy?: string;
-  demo?: boolean;
 };
 
 export function openTrade(s: Signal, t: number): Trade {
@@ -710,103 +779,123 @@ export function openTrade(s: Signal, t: number): Trade {
     status: "OPEN",
     t1Hit: false,
     lastPrice: s.entry,
-    log: [{ t, text: `${s.dir} triggered at ${s.entry} — ${s.setup}. SL ${s.sl}, T1 ${s.t1}, T2 ${s.t2}`, kind: "info" }],
+    log: [{ t, text: `Active Trade Initialized at ${s.entry} (SL ${s.sl}, T1 ${s.t1}, T2 ${s.t2})`, kind: "info" }],
   };
 }
 
 export function closeTrade(tr: Trade, exit: number, t: number, reason: string): Trade {
   const sign = tr.dir === "BUY" ? 1 : -1;
-  const points = tr.t1Hit ? 0.5 * (tr.t1 - tr.entry) * sign + 0.5 * (exit - tr.entry) * sign : (exit - tr.entry) * sign;
-  const outcome = points > 1 ? "WIN" : points < -1 ? "LOSS" : "BE";
-  const rr = points / tr.risk;
-  const mins = Math.round((t - tr.openedAt) / 60000);
-  const autopsy =
-    outcome === "WIN"
-      ? `${reason}. ${tr.setup} played out; ${tr.t1Hit ? "T1 partial secured edge, runner managed with breakeven stop" : "clean move to target"}. Held ${mins} min, ${rr.toFixed(2)}R.`
-      : outcome === "LOSS"
-        ? `${reason}. Structure at ${tr.initialSl} failed — trigger likely fought by opposing flow. Review CVD divergence and wall strength before re-entry. Held ${mins} min.`
-        : `${reason}. Scratched near entry after T1 protection — risk-free outcome. Held ${mins} min.`;
+  const points = Math.round((exit - tr.entry) * sign * 10) / 10;
+  const rr = Math.round((points / tr.risk) * 10) / 10;
+  const outcome: "WIN" | "LOSS" | "BE" = points >= tr.risk * 0.4 ? "WIN" : points > -tr.risk * 0.2 ? "BE" : "LOSS";
   return {
     ...tr,
     status: "CLOSED",
     exit,
     closedAt: t,
     lastPrice: exit,
+    points,
+    rr,
     outcome,
-    points: +points.toFixed(1),
-    rr: +rr.toFixed(2),
-    autopsy,
-    log: [...tr.log, { t, text: `Closed at ${exit} (${outcome} ${points >= 0 ? "+" : ""}${points.toFixed(1)} pts / ${rr.toFixed(2)}R) — ${reason}`, kind: outcome === "WIN" ? "success" : outcome === "LOSS" ? "danger" : "warn" }],
+    autopsy: reason,
+    log: [
+      ...tr.log,
+      {
+        t,
+        text: `Position Closed at ${exit} (${points >= 0 ? "+" : ""}${points} pts, ${rr}R) — ${reason}`,
+        kind: outcome === "WIN" ? "success" : outcome === "BE" ? "warn" : "danger",
+      },
+    ],
   };
 }
 
 export function stepTrade(tr: Trade, c: Candle, ctx: { fvgs: FVG[]; cvdSlope: number; swings: Swing[] }): Trade {
-  if (tr.status !== "OPEN") return tr;
+  if (tr.status === "CLOSED") return tr;
   const bull = tr.dir === "BUY";
   const sign = bull ? 1 : -1;
-  const hitSL = bull ? c.l <= tr.sl : c.h >= tr.sl;
-  const hitT1 = !tr.t1Hit && (bull ? c.h >= tr.t1 : c.l <= tr.t1);
+  const next: Trade = { ...tr, lastPrice: c.c, log: [...tr.log] };
+  const push = (text: string, kind: LogKind) => next.log.push({ t: c.t, text, kind });
 
-  if (hitSL) {
-    const isTrailing = tr.t1Hit || tr.sl !== tr.initialSl;
-    return closeTrade(tr, tr.sl, c.t, isTrailing ? "Trailing profit-protection stop hit" : "Structural stop loss hit");
-  }
-  const hitT2 = bull ? c.h >= tr.t2 : c.l <= tr.t2;
-  if (hitT2) {
-    return closeTrade(tr, tr.t2, c.t, "Final Target T2 reached");
+  // 1. Initial stop-loss protection
+  if ((bull && c.l <= next.sl) || (!bull && c.h >= next.sl)) {
+    return closeTrade(next, next.sl, c.t, next.t1Hit ? "Trailing SL hit on runner" : "Initial SL hit");
   }
 
-  const log = [...tr.log];
-  let nextSL = tr.sl;
-  let t1Hit = tr.t1Hit;
+  // 2. Full Target 2 achieved
+  if ((bull && c.h >= next.t2) || (!bull && c.l <= next.t2)) {
+    return closeTrade(next, next.t2, c.t, "Target 2 achieved (Runner captured full extension)");
+  }
 
+  // 3. Target 1 achieved
+  const hitT1 = !next.t1Hit && ((bull && c.h >= next.t1) || (!bull && c.l <= next.t1));
   if (hitT1) {
-    t1Hit = true;
-    const lockBuffer = Math.max(1, Math.round(tr.risk * 0.4));
-    const profitLock = bull ? tr.entry + lockBuffer : tr.entry - lockBuffer;
-    nextSL = bull ? Math.max(nextSL, profitLock) : Math.min(nextSL, profitLock);
-    log.push({
-      t: c.t,
-      text: `🎯 T1 ${tr.t1} HIT! Booked 50% profits. Stop ratcheted to locked profit ${nextSL} (+${lockBuffer} pts).`,
-      kind: "success",
-    });
-  } else if (!t1Hit) {
-    const movePts = (c.c - tr.entry) * sign;
-    const moveRatio = movePts / tr.risk;
-    if (moveRatio >= 0.75) {
-      const beLevel = bull ? tr.entry + 2 : tr.entry - 2;
-      const isHigher = bull ? beLevel > nextSL : beLevel < nextSL;
-      if (isHigher) {
-        nextSL = beLevel;
-        log.push({
-          t: c.t,
-          text: `🛡️ +0.75R gain reached. Stop trailed to Breakeven+ (${nextSL}) to eliminate risk.`,
-          kind: "info",
-        });
+    next.t1Hit = true;
+    const lockBuffer = tr.entry + sign * Math.max(3, tr.risk * 0.4);
+    next.sl = Math.round(lockBuffer * 10) / 10;
+    push(`Target 1 hit at ${tr.t1} (+${(Math.abs(tr.t1 - tr.entry)).toFixed(0)} pts) — 50% locked, SL trailed to ${next.sl} (+0.4R lock)`, "success");
+  }
+
+  // 4. PRE-T1 MULTI-TIER PROFIT RATCHETS
+  const peakFavorable = bull ? c.h - tr.entry : tr.entry - c.l;
+  const distanceToT1 = Math.abs(tr.t1 - tr.entry);
+  const progressRatio = distanceToT1 > 0 ? peakFavorable / distanceToT1 : 0;
+
+  if (!next.t1Hit) {
+    if (progressRatio >= 0.75 || peakFavorable >= 1.0 * tr.risk) {
+      const lock05R = tr.entry + sign * (0.5 * tr.risk);
+      const targetSl = Math.round(lock05R * 10) / 10;
+      if (bull ? targetSl > next.sl : targetSl < next.sl) {
+        next.sl = targetSl;
+        push(`Move reached +${peakFavorable.toFixed(0)} pts (${(peakFavorable / tr.risk).toFixed(1)}R) — SL trailed to profit lock ${next.sl} (+0.5R)`, "success");
+      }
+    } else if (progressRatio >= 0.55 || peakFavorable >= 0.75 * tr.risk) {
+      const beBuffer = tr.entry + sign * Math.min(5, tr.slBuffer ?? 2);
+      const targetSl = Math.round(beBuffer * 10) / 10;
+      if (bull ? targetSl > next.sl : targetSl < next.sl) {
+        next.sl = targetSl;
+        push(`Move reached +${peakFavorable.toFixed(0)} pts — SL ratcheted to Breakeven+ (${next.sl})`, "info");
       }
     }
   }
 
-  if (t1Hit) {
-    const recentSwings = ctx.swings.filter((s) => s.t > tr.openedAt);
-    const trailPivot = [...recentSwings].reverse().find((s) => (bull ? s.kind === "L" && s.price > nextSL : s.kind === "H" && s.price < nextSL));
-    if (trailPivot) {
-      const candidateSL = bull ? trailPivot.price - (tr.slBuffer ?? 2) : trailPivot.price + (tr.slBuffer ?? 2);
-      if (bull ? candidateSL > nextSL : candidateSL < nextSL) {
-        nextSL = candidateSL;
-        log.push({
-          t: c.t,
-          text: `📈 Trailing stop ratcheted to new 5m swing pivot ${nextSL}`,
-          kind: "info",
-        });
+  // 5. POST-T1 SWING TRAILING
+  if (next.t1Hit) {
+    const trail = [...ctx.swings]
+      .reverse()
+      .find((s) => (bull ? s.kind === "L" && s.price > next.sl && s.price < c.c : s.kind === "H" && s.price < next.sl && s.price > c.c));
+    if (trail) {
+      const candidateSl = Math.round((trail.price - sign * (tr.slBuffer ?? SL_BUFFER)) * 10) / 10;
+      if (bull ? candidateSl > next.sl : candidateSl < next.sl) {
+        next.sl = candidateSl;
+        push(`Trailing runner SL to new 5m swing ${bull ? "low" : "high"} → ${next.sl}`, "info");
       }
     }
   }
 
-  return { ...tr, sl: nextSL, t1Hit, lastPrice: c.c, log };
+  if (hitT1) return next;
+
+  // 6. Commentary
+  const pnl = (c.c - tr.entry) * sign;
+  const against = (c.c - c.o) * sign < 0;
+  const color = c.c < c.o ? "red" : "green";
+  const inFvg = ctx.fvgs.some((f) => c.l <= f.high && c.h >= f.low);
+  const cvdOk = ctx.cvdSlope * sign > 0;
+  const toT1 = Math.abs(tr.t1 - c.c);
+  const range = Math.max(1, c.h - c.l);
+
+  if (against && inFvg) push(`Minor ${color} candle into 15m FVG — SL holds at ${next.sl}`, "info");
+  else if (against && pnl < 0)
+    push(`Pullback ${pnl.toFixed(0)} pts vs entry — SL ${next.sl} intact, ${cvdOk ? "CVD supportive" : "CVD weakening"}`, cvdOk ? "warn" : "danger");
+  else if (!next.t1Hit && pnl > 0 && toT1 <= Math.abs(tr.t1 - tr.entry) * 0.25)
+    push(`Within ${toT1.toFixed(0)} pts of Target 1 — profits actively trailed at ${next.sl}`, "warn");
+  else if (Math.abs(c.c - c.o) < range * 0.3 && pnl > 0)
+    push(`Consolidation ${bull ? "above" : "below"} entry — ${cvdOk ? "volume sustained" : "momentum flat"}`, "info");
+  else if (!against) push(`${color === "green" ? "Bullish" : "Bearish"} momentum (+${pnl.toFixed(0)} pts open) — trailing stop at ${next.sl}`, "success");
+  else push(`Counter candle (+${pnl.toFixed(0)} pts open) — structure intact`, "info");
+
+  return next;
 }
 
-// ---------------- Retrospective analytics ----------------
 export type RetrospectiveReport = {
   total: number;
   wins: number;
@@ -826,15 +915,15 @@ export function eodReport(trades: Trade[]): RetrospectiveReport {
   const wins = closed.filter((t) => t.outcome === "WIN");
   const losses = closed.filter((t) => t.outcome === "LOSS");
   const be = closed.filter((t) => t.outcome === "BE");
+  const netPoints = Math.round(closed.reduce((s, t) => s + (t.points ?? 0), 0) * 10) / 10;
+  const netR = Math.round(closed.reduce((s, t) => s + (t.rr ?? 0), 0) * 10) / 10;
   const grossWin = wins.reduce((s, t) => s + (t.points ?? 0), 0);
   const grossLoss = Math.abs(losses.reduce((s, t) => s + (t.points ?? 0), 0));
-  const netPoints = +(grossWin - grossLoss).toFixed(1);
-  const netR = +closed.reduce((s, t) => s + (t.rr ?? 0), 0).toFixed(2);
   const winRate = closed.length ? Math.round((wins.length / closed.length) * 100) : 0;
   const profitFactor = grossLoss > 0 ? +(grossWin / grossLoss).toFixed(2) : grossWin > 0 ? 99 : 0;
   const lossReasons: Record<string, number> = {};
   for (const t of losses) {
-    const k = t.setupType ?? "OTHER";
+    const k = t.autopsy ?? "UNKNOWN";
     lossReasons[k] = (lossReasons[k] ?? 0) + 1;
   }
   const winReasons: Record<string, number> = {};
@@ -846,13 +935,24 @@ export function eodReport(trades: Trade[]): RetrospectiveReport {
 }
 
 export function journalStats(trades: Trade[]) {
-  const closed = trades.filter((t) => t.status === "CLOSED");
-  const wins = closed.filter((t) => t.outcome === "WIN").length;
-  const losses = closed.filter((t) => t.outcome === "LOSS").length;
-  const winRate = closed.length ? Math.round((wins / closed.length) * 100) : 0;
-  const grossWin = closed.filter((t) => (t.points ?? 0) > 0).reduce((s, t) => s + (t.points ?? 0), 0);
-  const grossLoss = Math.abs(closed.filter((t) => (t.points ?? 0) < 0).reduce((s, t) => s + (t.points ?? 0), 0));
-  const profitFactor = grossLoss > 0 ? +(grossWin / grossLoss).toFixed(2) : grossWin > 0 ? 99 : 0;
-  const totalR = +closed.reduce((s, t) => s + (t.rr ?? 0), 0).toFixed(2);
-  return { total: closed.length, wins, losses, winRate, profitFactor, totalR };
+  const closed = trades.filter((t) => t.status === "CLOSED").sort((a, b) => (a.closedAt ?? 0) - (b.closedAt ?? 0));
+  const wins = closed.filter((t) => t.outcome === "WIN");
+  const losses = closed.filter((t) => t.outcome === "LOSS");
+  const gross = wins.reduce((a, t) => a + (t.points ?? 0), 0);
+  const lossPts = Math.abs(losses.reduce((a, t) => a + (t.points ?? 0), 0));
+  let eq = 0;
+  const equity = closed.map((t) => ({ t: t.closedAt!, v: (eq += t.points ?? 0) }));
+  return {
+    total: closed.length,
+    wins: wins.length,
+    losses: losses.length,
+    be: closed.length - wins.length - losses.length,
+    winRate: closed.length ? (wins.length / closed.length) * 100 : 0,
+    profitFactor: lossPts ? gross / lossPts : gross > 0 ? Infinity : 0,
+    totalPoints: eq,
+    avgRR: closed.length ? closed.reduce((a, t) => a + (t.rr ?? 0), 0) / closed.length : 0,
+    totalR: closed.length ? +closed.reduce((a, t) => a + (t.rr ?? 0), 0).toFixed(2) : 0,
+    equity,
+    closed,
+  };
 }
