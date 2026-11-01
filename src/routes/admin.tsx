@@ -5,13 +5,14 @@ import { toast } from "sonner";
 import {
   ArrowLeft,
   Shield,
-  Lock,
   CheckCircle2,
   AlertCircle,
   RefreshCw,
   Send,
   Search,
-  Key,
+  Sliders,
+  Layers,
+  Plus,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -21,20 +22,22 @@ import { Panel } from "@/components/desk/Widgets";
 import {
   adminLoad,
   adminSave,
+  adminSaveInstrument,
   adminTestDhan,
   adminLookup,
   adminTelegramChats,
   adminTelegramTest,
   adminRunSync,
 } from "@/lib/desk.functions";
+import { type InstrumentRow, type EngineFlags, DEFAULT_FLAGS } from "@/lib/instrument-row";
 
 export const Route = createFileRoute("/admin")({
   head: () => ({
     meta: [
       { title: "Desk Administration · TradeWall" },
-      { name: "description", content: "DhanHQ credentials, Telegram trade alerts, and server sync control." },
+      { name: "description", content: "DhanHQ credentials, Telegram trade alerts, dynamic instruments, and engine calibration." },
       { property: "og:title", content: "Desk Administration · TradeWall" },
-      { property: "og:description", content: "DhanHQ credentials, Telegram trade alerts, and server sync control." },
+      { property: "og:description", content: "DhanHQ credentials, Telegram trade alerts, dynamic instruments, and engine calibration." },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary_large_image" },
     ],
@@ -49,6 +52,7 @@ export const Route = createFileRoute("/admin")({
 function AdminPage() {
   const fnLoad = useServerFn(adminLoad);
   const fnSave = useServerFn(adminSave);
+  const fnSaveInst = useServerFn(adminSaveInstrument);
   const fnTestDhan = useServerFn(adminTestDhan);
   const fnLookup = useServerFn(adminLookup);
   const fnTgChats = useServerFn(adminTelegramChats);
@@ -73,6 +77,15 @@ function AdminPage() {
   const [paused, setPaused] = useState<string | null>(null);
   const [discoveredChats, setDiscoveredChats] = useState<Array<{ id: string; name: string }>>([]);
 
+  // Engine Calibration Flags
+  const [engineFlags, setEngineFlags] = useState<EngineFlags>(DEFAULT_FLAGS);
+
+  // Dynamic Instruments
+  const [instruments, setInstruments] = useState<InstrumentRow[]>([]);
+  const [newInstId, setNewInstId] = useState("");
+  const [newInstLabel, setNewInstLabel] = useState("");
+  const [newInstExch, setNewInstExch] = useState<"MCX" | "NSE">("MCX");
+
   const loadConfig = async (currentPin: string) => {
     setBusy("load");
     try {
@@ -87,6 +100,8 @@ function AdminPage() {
       setTelegramChatId(data.telegramChatId ?? "");
       setAlertsEnabled(data.alertsEnabled);
       setPaused(data.paused);
+      if (data.engineFlags) setEngineFlags(data.engineFlags);
+      if (data.instruments) setInstruments(data.instruments);
       setUnlocked(true);
       sessionStorage.setItem("tradewall_admin_pin", currentPin);
       toast.success("Admin unlocked");
@@ -106,7 +121,7 @@ function AdminPage() {
 
   const handleUnlock = (e: React.FormEvent) => {
     e.preventDefault();
-   if (!pin.trim()) { toast.error("Enter your Admin PIN"); return; }
+    if (!pin.trim()) { toast.error("Enter your Admin PIN"); return; }
     loadConfig(pin.trim());
   };
 
@@ -124,15 +139,104 @@ function AdminPage() {
           niftyFutSymbol,
           telegramChatId,
           alertsEnabled,
+          engineFlags,
         },
       });
-      toast.success("Settings saved to server database");
+      toast.success("Settings & engine flags saved to database");
       setToken("");
       loadConfig(pin);
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Save failed");
     } finally {
       setBusy(null);
+    }
+  };
+
+  const handleToggleInst = async (inst: InstrumentRow) => {
+    try {
+      await fnSaveInst({
+        data: {
+          pin,
+          row: { ...inst, enabled: !inst.enabled },
+        },
+      });
+      toast.success(`${inst.label} ${!inst.enabled ? "enabled" : "disabled"}`);
+      loadConfig(pin);
+    } catch (e) {
+      toast.error("Failed to update instrument");
+    }
+  };
+
+  const handleLookupScrip = async (instId: string) => {
+    setBusy(`lookup-${instId}`);
+    try {
+      const res = await fnLookup({ data: { pin, instrument: instId } });
+      const inst = instruments.find((i) => i.id === instId);
+      if (inst) {
+        await fnSaveInst({
+          data: {
+            pin,
+            row: {
+              ...inst,
+              fut_id: res.securityId,
+              fut_symbol: `${res.symbol} (exp ${res.expiry?.slice(0, 10)})`,
+            },
+          },
+        });
+        toast.success(`Found and linked ${res.symbol} (${res.securityId})`);
+        loadConfig(pin);
+      }
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Scrip lookup failed");
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleAddInstrument = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const id = newInstId.trim().toUpperCase();
+    if (!id) { toast.error("Enter instrument ID"); return; }
+    const isMcx = newInstExch === "MCX";
+    const preset: Partial<InstrumentRow> = {
+      id,
+      label: newInstLabel.trim().toUpperCase() || id,
+      exchange: newInstExch,
+      enabled: true,
+      sort_order: (instruments.length + 1) * 10,
+      fut_segment: isMcx ? "MCX_COMM" : "NSE_FNO",
+      fut_instrument: isMcx ? "FUTCOM" : "FUTIDX",
+      scrip_exch: newInstExch,
+      symbol_prefix: `${id}-`,
+      chain_underlying_scrip: isMcx ? "FUT" : "13",
+      chain_underlying_seg: isMcx ? "MCX_COMM" : "IDX_I",
+      spot_seg: isMcx ? null : "IDX_I",
+      spot_id: isMcx ? null : 13,
+      wall_zone: isMcx ? 20 : 40,
+      sl_buffer: isMcx ? 2 : 5,
+      min_risk: isMcx ? 4 : 15,
+      max_risk: isMcx ? 60 : 120,
+      max_pain_band: isMcx ? 10 : 25,
+      wall_oi_band: isMcx ? 50 : 100,
+      overlap_band: isMcx ? 50 : 100,
+      retest_band: isMcx ? 5 : 12,
+      lot: isMcx ? 100 : 75,
+      wall_map_range: isMcx ? 350 : 600,
+      session_open_min: isMcx ? 540 : 555,
+      session_start: isMcx ? 540 : 555,
+      session_end: isMcx ? 1415 : 935,
+      sim_base: isMcx ? 5920 : 24500,
+      sim_scale: isMcx ? 1 : 3,
+      hours: isMcx ? "9:00 AM – 11:30 PM IST" : "9:15 AM – 3:30 PM IST",
+    };
+    try {
+      await fnSaveInst({ data: { pin, row: preset as any } });
+      toast.success(`Added ${id} to active instruments`);
+      setNewInstId("");
+      setNewInstLabel("");
+      loadConfig(pin);
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Failed to add instrument");
     }
   };
 
@@ -143,25 +247,6 @@ function AdminPage() {
       toast.success("Dhan connection confirmed OK");
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Dhan test failed");
-    } finally {
-      setBusy(null);
-    }
-  };
-
-  const handleLookup = async (instrument: "CRUDEOIL" | "NIFTY") => {
-    setBusy(`lookup-${instrument}`);
-    try {
-      const res = await fnLookup({ data: { pin, instrument } });
-      if (instrument === "CRUDEOIL") {
-        setCrudeFutId(res.securityId);
-        setCrudeFutSymbol(`${res.symbol} (exp ${res.expiry?.slice(0, 10)})`);
-      } else {
-        setNiftyFutId(res.securityId);
-        setNiftyFutSymbol(`${res.symbol} (exp ${res.expiry?.slice(0, 10)})`);
-      }
-      toast.success(`Found ${res.symbol} (ID: ${res.securityId})`);
-    } catch (e) {
-      toast.error(e instanceof Error ? e.message : "Scrip lookup failed");
     } finally {
       setBusy(null);
     }
@@ -224,7 +309,7 @@ function AdminPage() {
           <h1 className="font-mono text-lg font-bold">TradeWall Administration</h1>
         </div>
         <div className="ml-auto flex items-center gap-2 font-mono text-xs text-muted-foreground">
-          <span>Server Feed & Telegram Sync</span>
+          <span>Server Feed & Background Sync</span>
         </div>
       </header>
 
@@ -233,7 +318,7 @@ function AdminPage() {
           <Panel title="Admin Authentication">
             <form onSubmit={handleUnlock} className="space-y-4 p-2">
               <p className="text-xs text-muted-foreground">
-                Enter your <code className="text-foreground">ADMIN_PIN</code> to configure Dhan credentials and Telegram alerts.
+                Enter your <code className="text-foreground">ADMIN_PIN</code> to configure Dhan credentials, instruments, and engine calibration.
               </p>
               <div className="space-y-1.5">
                 <Label>Admin PIN</Label>
@@ -257,14 +342,10 @@ function AdminPage() {
           {/* Status Banner */}
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-card p-3 font-mono text-xs">
             <div className="flex items-center gap-2">
-              {hasToken ? (
-                <CheckCircle2 className="h-4 w-4 text-bull" />
-              ) : (
-                <AlertCircle className="h-4 w-4 text-bear" />
-              )}
+              {hasToken ? <CheckCircle2 className="h-4 w-4 text-bull" /> : <AlertCircle className="h-4 w-4 text-bear" />}
               <span>Token: {hasToken ? "Stored on Server" : "Missing"}</span>
               {tokenAgeHours != null && (
-                <span className={tokenAgeHours > 24 ? "text-bear font-bold" : "text-muted-foreground"}>
+                <span className={tokenAgeHours > 24 ? "font-bold text-bear" : "text-muted-foreground"}>
                   ({tokenAgeHours.toFixed(1)}h old{tokenAgeHours > 24 ? " · EXPIRED" : ""})
                 </span>
               )}
@@ -286,8 +367,8 @@ function AdminPage() {
             </div>
           </div>
 
-          {/* DhanHQ Credentials */}
-          <Panel title="1. DhanHQ v2 Credentials (Shared for all visitors)">
+          {/* 1. DhanHQ Credentials */}
+          <Panel title="1. DhanHQ v2 Credentials (Shared Server Feed)">
             <div className="space-y-3 p-1">
               <div className="space-y-1">
                 <Label>Client ID</Label>
@@ -308,66 +389,144 @@ function AdminPage() {
                   className="font-mono text-sm"
                 />
                 <span className="text-[11px] text-muted-foreground">
-                  Paste here once daily. Background worker uses this to fetch 5m candles and option chain every 5 minutes.
+                  Paste here once daily. Server worker uses this to fetch 5m candles and option chains every 5 minutes.
                 </span>
               </div>
             </div>
           </Panel>
 
-          {/* Active Futures Scrips */}
-          <Panel title="2. Near-Month Futures Scrip IDs">
-            <div className="grid gap-4 p-1 md:grid-cols-2">
-              <div className="space-y-2 rounded border border-border p-3">
-                <div className="flex items-center justify-between">
-                  <span className="font-mono text-xs font-bold">MCX CRUDEOIL</span>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={() => handleLookup("CRUDEOIL")}
-                    disabled={busy === "lookup-CRUDEOIL"}
-                  >
-                    <Search className="mr-1 h-3 w-3" /> Auto Scrip
-                  </Button>
-                </div>
-                <Input
-                  value={crudeFutId}
-                  onChange={(e) => setCrudeFutId(e.target.value)}
-                  placeholder="e.g. 436558"
-                  className="font-mono text-xs"
-                />
-                {crudeFutSymbol && <p className="font-mono text-[11px] text-muted-foreground">{crudeFutSymbol}</p>}
+          {/* 2. Dynamic Instruments Manager */}
+          <Panel title="2. Dynamic Instruments Manager (Active Commodities & Indices)">
+            <div className="space-y-4 p-1">
+              <div className="space-y-2">
+                {instruments.map((inst) => (
+                  <div key={inst.id} className="flex flex-wrap items-center justify-between gap-3 rounded border border-border bg-card p-3 font-mono text-xs">
+                    <div className="flex items-center gap-3">
+                      <Switch checked={inst.enabled} onCheckedChange={() => handleToggleInst(inst)} />
+                      <div>
+                        <div className="flex items-center gap-1.5 font-bold">
+                          <span>{inst.label}</span>
+                          <span className="rounded bg-accent/60 px-1.5 py-0.2 text-[10px] text-muted-foreground">{inst.exchange}</span>
+                        </div>
+                        <div className="text-[11px] text-muted-foreground">
+                          Scrip: <span className="text-foreground">{inst.fut_id || "Not Linked"}</span> {inst.fut_symbol && `(${inst.fut_symbol})`}
+                        </div>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => handleLookupScrip(inst.id)}
+                        disabled={busy === `lookup-${inst.id}`}
+                      >
+                        <Search className="mr-1 h-3 w-3" /> Auto Scrip
+                      </Button>
+                    </div>
+                  </div>
+                ))}
               </div>
 
-              <div className="space-y-2 rounded border border-border p-3">
-                <div className="flex items-center justify-between">
-                  <span className="font-mono text-xs font-bold">NSE NIFTY</span>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={() => handleLookup("NIFTY")}
-                    disabled={busy === "lookup-NIFTY"}
-                  >
-                    <Search className="mr-1 h-3 w-3" /> Auto Scrip
+              {/* Add New Commodity / Index Form */}
+              <form onSubmit={handleAddInstrument} className="rounded border border-dashed border-border p-3">
+                <div className="mb-2 flex items-center gap-1.5 text-xs font-bold">
+                  <Plus className="h-3.5 w-3.5 text-primary" />
+                  <span>Onboard New Commodity or Index</span>
+                </div>
+                <div className="flex flex-wrap items-end gap-2">
+                  <div className="space-y-1">
+                    <Label className="text-[11px]">Symbol / ID</Label>
+                    <Input
+                      value={newInstId}
+                      onChange={(e) => setNewInstId(e.target.value)}
+                      placeholder="e.g. GOLD or NATURALGAS"
+                      className="h-8 w-44 font-mono text-xs uppercase"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <Label className="text-[11px]">Display Label</Label>
+                    <Input
+                      value={newInstLabel}
+                      onChange={(e) => setNewInstLabel(e.target.value)}
+                      placeholder="e.g. GOLD"
+                      className="h-8 w-36 font-mono text-xs uppercase"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <Label className="text-[11px]">Exchange</Label>
+                    <select
+                      value={newInstExch}
+                      onChange={(e) => setNewInstExch(e.target.value as "MCX" | "NSE")}
+                      className="h-8 rounded-md border border-border bg-card px-2 font-mono text-xs"
+                    >
+                      <option value="MCX">MCX (Commodities)</option>
+                      <option value="NSE">NSE (Indices/FNO)</option>
+                    </select>
+                  </div>
+                  <Button type="submit" size="sm" variant="secondary">
+                    Add Instrument
                   </Button>
                 </div>
-                <Input
-                  value={niftyFutId}
-                  onChange={(e) => setNiftyFutId(e.target.value)}
-                  placeholder="e.g. 35002"
-                  className="font-mono text-xs"
+              </form>
+            </div>
+          </Panel>
+
+          {/* 3. Engine Calibration Switches */}
+          <Panel title="3. Engine Calibration Controls (Rule Toggles)">
+            <div className="grid gap-3 p-1 sm:grid-cols-2">
+              <div className="flex items-center justify-between rounded border border-border p-3">
+                <div className="space-y-0.5">
+                  <Label className="text-xs font-bold">Prime Session Windows</Label>
+                  <p className="text-[11px] text-muted-foreground">Penalizes low-liquidity and lunch chop hours (11:30–13:15 IST).</p>
+                </div>
+                <Switch
+                  checked={engineFlags.sessionWindows}
+                  onCheckedChange={(v) => setEngineFlags((prev) => ({ ...prev, sessionWindows: v }))}
                 />
-                {niftyFutSymbol && <p className="font-mono text-[11px] text-muted-foreground">{niftyFutSymbol}</p>}
+              </div>
+
+              <div className="flex items-center justify-between rounded border border-border p-3">
+                <div className="space-y-0.5">
+                  <Label className="text-xs font-bold">Dynamic ATR Sizing</Label>
+                  <p className="text-[11px] text-muted-foreground">Scales stop buffers dynamically to market volatility.</p>
+                </div>
+                <Switch
+                  checked={engineFlags.dynamicAtr}
+                  onCheckedChange={(v) => setEngineFlags((prev) => ({ ...prev, dynamicAtr: v }))}
+                />
+              </div>
+
+              <div className="flex items-center justify-between rounded border border-border p-3">
+                <div className="space-y-0.5">
+                  <Label className="text-xs font-bold">Expiry Gamma Dynamics</Label>
+                  <p className="text-[11px] text-muted-foreground">Activates gamma squeeze detection during weekly expiry afternoons.</p>
+                </div>
+                <Switch
+                  checked={engineFlags.expiryGamma}
+                  onCheckedChange={(v) => setEngineFlags((prev) => ({ ...prev, expiryGamma: v }))}
+                />
+              </div>
+
+              <div className="flex items-center justify-between rounded border border-border p-3">
+                <div className="space-y-0.5">
+                  <Label className="text-xs font-bold">Strike Migration Tracking</Label>
+                  <p className="text-[11px] text-muted-foreground">Rewards multi-strike writer rolling beyond delta walls.</p>
+                </div>
+                <Switch
+                  checked={engineFlags.strikeMigration}
+                  onCheckedChange={(v) => setEngineFlags((prev) => ({ ...prev, strikeMigration: v }))}
+                />
               </div>
             </div>
           </Panel>
 
-          {/* Telegram Trade Alerts */}
-          <Panel title="3. Telegram Trade Alerts (A+ and AAA+ Signals & Stop Trails)">
+          {/* 4. Telegram Trade Alerts */}
+          <Panel title="4. Telegram Trade Alerts (A+ & AAA+ Signals)">
             <div className="space-y-4 p-1">
               <div className="flex items-center justify-between">
                 <div>
                   <Label>Send Real-Time Telegram Alerts</Label>
-                  <p className="text-xs text-muted-foreground">Dispatches instant notifications on new closed-candle trade entries and trailing stops.</p>
+                  <p className="text-xs text-muted-foreground">Dispatches instant notifications on new entries and trailing stops.</p>
                 </div>
                 <Switch checked={alertsEnabled} onCheckedChange={setAlertsEnabled} />
               </div>
@@ -378,7 +537,7 @@ function AdminPage() {
                   <Input
                     value={telegramChatId}
                     onChange={(e) => setTelegramChatId(e.target.value)}
-                    placeholder="e.g. 123456789 or -100123456789"
+                    placeholder="e.g. 123456789"
                     className="font-mono text-sm"
                   />
                   <Button variant="outline" onClick={handleFindChats} disabled={busy === "find-chats"}>
@@ -388,9 +547,6 @@ function AdminPage() {
                     <Send className="mr-1 h-3.5 w-3.5" /> Test Alert
                   </Button>
                 </div>
-                <p className="text-[11px] text-muted-foreground">
-                  Open your bot in Telegram, send it <code className="text-foreground">/start</code>, then click "Detect Chats" to auto-populate.
-                </p>
               </div>
 
               {discoveredChats.length > 0 && (
@@ -398,12 +554,7 @@ function AdminPage() {
                   <span className="text-muted-foreground">Recent messages detected:</span>
                   <div className="flex flex-wrap gap-2">
                     {discoveredChats.map((c) => (
-                      <Button
-                        key={c.id}
-                        size="sm"
-                        variant="secondary"
-                        onClick={() => setTelegramChatId(String(c.id))}
-                      >
+                      <Button key={c.id} size="sm" variant="secondary" onClick={() => setTelegramChatId(String(c.id))}>
                         {c.name} ({c.id})
                       </Button>
                     ))}
