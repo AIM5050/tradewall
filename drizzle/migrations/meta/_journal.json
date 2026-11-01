@@ -8,6 +8,20 @@
       "when": 1793328640292,
       "tag": "0000_migration",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1793505531639,
+      "tag": "0001_admin_instruments_and_engine_flags",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1793505558789,
+      "tag": "0002_admin_instruments_prime_windows",
+      "breakpoints": true
     }
   ]
 }
