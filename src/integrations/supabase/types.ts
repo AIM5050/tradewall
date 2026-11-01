@@ -90,6 +90,7 @@ export type Database = {
           min_risk: number
           overextend_pts: number
           overlap_band: number
+          prime_windows: Json | null
           retest_band: number
           scrip_exch: string
           session_end: number
@@ -132,6 +133,7 @@ export type Database = {
           min_risk?: number
           overextend_pts?: number
           overlap_band?: number
+          prime_windows?: Json | null
           retest_band?: number
           scrip_exch?: string
           session_end?: number
@@ -174,6 +176,7 @@ export type Database = {
           min_risk?: number
           overextend_pts?: number
           overlap_band?: number
+          prime_windows?: Json | null
           retest_band?: number
           scrip_exch?: string
           session_end?: number
