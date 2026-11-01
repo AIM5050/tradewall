@@ -1,24 +1,37 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "@tanstack/react-router";
 import { toast } from "sonner";
-import { BookOpen, Radio, Settings as Gear, Shield } from "lucide-react";
+import { BookOpen, Radio, Shield, ChevronDown } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { M5 } from "@/lib/sim";
 import { evaluate, openTrade, stepTrade, type Trade } from "@/lib/engine";
 import { useJournal, useMarket, useSettings } from "@/hooks/use-desk";
-import { INSTRUMENTS, type InstrumentId } from "@/lib/instruments";
+import { INSTRUMENTS, type InstrumentProfile } from "@/lib/instruments";
+import { getDeskInstruments } from "@/lib/desk.functions";
+import { type InstrumentRow, profileFromRow, builtinProfile } from "@/lib/instrument-row";
+import { useServerFn } from "@tanstack/react-start";
 import { PriceChart } from "./PriceChart";
 import { Panel, TierPanel, TradeMonitor, WallMap } from "./Widgets";
-import { SettingsDialog } from "./SettingsDialog";
 
 export function Dashboard() {
   const [settings, saveSettings] = useSettings();
   const m = useMarket(settings);
-  const profile = INSTRUMENTS[settings.instrument] ?? INSTRUMENTS.CRUDEOIL;
+  const fnGetInsts = useServerFn(getDeskInstruments);
+  const [availableInsts, setAvailableInsts] = useState<InstrumentRow[]>([]);
+
+  useEffect(() => {
+    fnGetInsts().then(setAvailableInsts).catch(() => {});
+  }, [fnGetInsts]);
+
+  const activeRow = availableInsts.find((r) => r.id === settings.instrument);
+  const profile: InstrumentProfile = useMemo(() => {
+    if (activeRow) return profileFromRow(activeRow);
+    return builtinProfile(settings.instrument);
+  }, [activeRow, settings.instrument]);
+
   const tradeKey = `${settings.mode}-${profile.id}-`;
   const { trades, upsert } = useJournal();
-  const [open, setOpen] = useState(false);
   const [alerts, setAlerts] = useState<{ t: number; text: string; kind: string }[]>([]);
   const closed = useMemo(() => m.candles.slice(0, -1), [m.candles]);
   const lastClosedT = closed.at(-1)?.t;
@@ -26,7 +39,7 @@ export function Dashboard() {
   const live = settings.mode === "live";
   const active = live
     ? m.serverTrades.find((t) => t.status === "OPEN") ?? null
-    : trades.find((t) => t.status === "OPEN" && !!t.demo === false && t.id.startsWith(tradeKey)) ?? null;
+    : trades.find((t) => t.status === "OPEN" && !t.demo && t.id.startsWith(tradeKey)) ?? null;
   const processed = useRef<number | null>(null);
   const activeRef = useRef<Trade | null>(active);
   activeRef.current = active;
@@ -34,11 +47,10 @@ export function Dashboard() {
   useEffect(() => { processed.current = null; }, [profile.id, settings.mode]);
   useEffect(() => {
     if (!ev || lastClosedT == null) return;
-    if (processed.current == null) { processed.current = lastClosedT; return; } // don't trade on history load
+    if (processed.current == null) { processed.current = lastClosedT; return; }
     if (processed.current === lastClosedT) return;
     processed.current = lastClosedT;
     if (live) {
-      // Server job owns live trades; just surface what it recorded.
       const last = active?.log.at(-1);
       if (last && last.t >= lastClosedT) setAlerts((a) => [{ t: Date.now(), text: last.text, kind: last.kind }, ...a].slice(0, 30));
       return;
@@ -69,33 +81,65 @@ export function Dashboard() {
   const tokenAge = m.tokenSavedAt ? (Date.now() - m.tokenSavedAt) / 3600000 : null;
   const connected = m.status === "ok";
 
+  const instrumentOptions = availableInsts.length > 0
+    ? availableInsts
+    : Object.keys(INSTRUMENTS).map((id) => ({ id, label: INSTRUMENTS[id as keyof typeof INSTRUMENTS].label, exchange: INSTRUMENTS[id as keyof typeof INSTRUMENTS].exchange }));
+
   return (
     <div className="min-h-screen bg-background text-foreground">
       <header className="sticky top-0 z-20 flex flex-wrap items-center gap-4 border-b border-border bg-background/95 px-4 py-2 backdrop-blur">
-        <div className="font-mono text-sm font-bold tracking-tight">{profile.id === "NIFTY" ? "NIFTY" : "CRUDE"}<span className="text-primary">/5</span> <span className="text-muted-foreground font-normal">{profile.exchange} DESK</span></div>
-        <div role="tablist" aria-label="Instrument" className="flex rounded-md border border-border p-0.5 font-mono text-[11px]">
-          {(Object.keys(INSTRUMENTS) as InstrumentId[]).map((id) => (
-            <button key={id} role="tab" aria-selected={profile.id === id}
-              onClick={() => { if (id !== profile.id) { setAlerts([]); saveSettings({ ...settings, instrument: id }); } }}
-              className={cn("rounded px-2.5 py-1 transition-colors", profile.id === id ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground")}>
-              {INSTRUMENTS[id].label} <span className="opacity-60">{INSTRUMENTS[id].exchange}</span>
-            </button>
-          ))}
+        <div className="font-mono text-sm font-bold tracking-tight">
+          {profile.label}<span className="text-primary">/5</span> <span className="font-normal text-muted-foreground">{profile.exchange} DESK</span>
         </div>
-        <span className={cn("rounded px-2 py-0.5 font-mono text-[10px] uppercase", settings.mode === "demo" ? "bg-warn/15 text-warn" : "bg-primary/15 text-primary")}>{settings.mode === "demo" ? "Simulation" : "Live · Dhan"}</span>
+
+        {/* Dynamic Instrument Dropdown Selector */}
+        <div className="relative flex items-center">
+          <select
+            value={settings.instrument}
+            onChange={(e) => {
+              setAlerts([]);
+              saveSettings({ ...settings, instrument: e.target.value as any });
+            }}
+            className="h-8 cursor-pointer appearance-none rounded-md border border-border bg-card px-3 pr-8 font-mono text-xs font-semibold text-foreground focus:outline-none focus:ring-1 focus:ring-primary"
+          >
+            {instrumentOptions.map((inst) => (
+              <option key={inst.id} value={inst.id}>
+                {inst.label} ({inst.exchange})
+              </option>
+            ))}
+          </select>
+          <ChevronDown className="pointer-events-none absolute right-2.5 h-3.5 w-3.5 text-muted-foreground" />
+        </div>
+
+        <span className={cn("rounded px-2 py-0.5 font-mono text-[10px] uppercase", settings.mode === "demo" ? "bg-warn/15 text-warn" : "bg-primary/15 text-primary")}>
+          {settings.mode === "demo" ? "Simulation" : "Live · Dhan"}
+        </span>
+
         <div className="flex items-baseline gap-2 font-mono">
           <span className="text-2xl font-bold">{price || "—"}</span>
-          <span className={cn("text-xs", price - prevClose >= 0 ? "text-bull" : "text-bear")}>{price - prevClose >= 0 ? "+" : ""}{price - prevClose}</span>
+          <span className={cn("text-xs", price - prevClose >= 0 ? "text-bull" : "text-bear")}>
+            {price - prevClose >= 0 ? "+" : ""}{price - prevClose}
+          </span>
         </div>
-        <div className="ml-auto flex items-center gap-4 font-mono text-[11px] text-muted-foreground">
-          <span className="flex items-center gap-1.5"><span className={cn("h-2 w-2 rounded-full", connected ? "bg-bull animate-pulse" : m.status === "error" ? "bg-bear" : "bg-warn")} />{connected ? "CONNECTED" : m.status.toUpperCase()}</span>
-          <span>refresh {(m.nextRefreshIn / 1000).toFixed(1)}s</span>
-          {toClose != null && <span>candle {Math.floor(toClose / 60000)}:{String(Math.floor((toClose % 60000) / 1000)).padStart(2, "0")}</span>}
-          {settings.mode === "live" && tokenAge != null && <span className={tokenAge > 24 ? "text-bear" : ""}>token {Math.max(0, 24 - tokenAge).toFixed(1)}h left</span>}
-          <Button asChild size="sm" variant="ghost"><Link to="/journal"><BookOpen className="h-4 w-4" />Journal</Link></Button>
-          <Button asChild size="sm" variant="ghost"><Link to="/admin"><Shield className="h-4 w-4" />Admin</Link></Button>
-          <Button size="sm" variant="outline" onClick={() => setOpen(true)}><Gear className="h-4 w-4" />Settings</Button>
 
+        <div className="ml-auto flex items-center gap-4 font-mono text-[11px] text-muted-foreground">
+          <span className="flex items-center gap-1.5">
+            <span className={cn("h-2 w-2 rounded-full", connected ? "animate-pulse bg-bull" : m.status === "error" ? "bg-bear" : "bg-warn")} />
+            {connected ? "CONNECTED" : m.status.toUpperCase()}
+          </span>
+          <span>refresh {(m.nextRefreshIn / 1000).toFixed(1)}s</span>
+          {toClose != null && (
+            <span>candle {Math.floor(toClose / 60000)}:{String(Math.floor((toClose % 60000) / 1000)).padStart(2, "0")}</span>
+          )}
+          {settings.mode === "live" && tokenAge != null && (
+            <span className={tokenAge > 24 ? "text-bear" : ""}>token {Math.max(0, 24 - tokenAge).toFixed(1)}h left</span>
+          )}
+          <Button asChild size="sm" variant="ghost">
+            <Link to="/journal"><BookOpen className="mr-1 h-4 w-4" />Journal</Link>
+          </Button>
+          <Button asChild size="sm" variant="ghost">
+            <Link to="/admin"><Shield className="mr-1 h-4 w-4" />Admin</Link>
+          </Button>
         </div>
       </header>
 
@@ -134,7 +178,6 @@ export function Dashboard() {
           </Panel>
         </div>
       </main>
-      <SettingsDialog open={open} onOpenChange={setOpen} settings={settings} onSave={saveSettings} />
     </div>
   );
 }
@@ -145,7 +188,7 @@ function SignalCard({ s }: { s: NonNullable<ReturnType<typeof evaluate>["signal"
       <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-sm">
         <div className="flex items-center gap-2">
           <span className={cn("text-base font-bold", s.dir === "BUY" ? "text-bull" : "text-bear")}>{s.dir}</span>
-          <span className={cn("rounded px-1.5 py-0.5 text-xs font-bold", s.grade === "AAA" ? "bg-bull/20 text-bull" : "bg-primary/20 text-primary")}>
+          <span className={cn("rounded px-1.5 py-0.5 text-xs font-bold", s.grade.startsWith("AAA") ? "bg-bull/20 text-bull" : "bg-primary/20 text-primary")}>
             {s.grade}
           </span>
           <span className="text-xs text-muted-foreground">{s.confidence}% conf</span>
@@ -170,4 +213,3 @@ function SignalCard({ s }: { s: NonNullable<ReturnType<typeof evaluate>["signal"
     </div>
   );
 }
-
