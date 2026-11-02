@@ -125,18 +125,20 @@ export type MarketState = {
 const POLL_MS = 60000;
 const SIM_MS = 1500;
 
-export function useMarket(settings: Settings) {
+// Replace lines 128-190 of src/hooks/use-desk.ts with this updated useMarket function:
+
+export function useMarket(settings: Settings, activeProfile?: InstrumentProfile) {
   const call = useServerFn(getDeskFeed);
   const [m, setM] = useState<MarketState>({
     candles: [], chain: [], ltp: null, status: "loading", error: null, lastUpdate: null, nextRefreshIn: 0, expiry: null, serverTrades: [], tokenSavedAt: null, futSymbol: "",
   });
   const nextAt = useRef(0);
-  const chainAt = useRef(0);
 
   useEffect(() => {
     let alive = true;
-    const profile = INSTRUMENTS[settings.instrument] ?? INSTRUMENTS.CRUDEOIL;
-    const fut = activeFut(settings);
+    const profile = activeProfile ?? INSTRUMENTS[settings.instrument as InstrumentId] ?? INSTRUMENTS.CRUDEOIL;
+    const instrumentId = activeProfile?.id ?? settings.instrument;
+
     if (settings.mode === "demo") {
       const sim = createSim(profile.id === "NIFTY" ? 11 : 7, Date.now(), { base: profile.simBase, scale: profile.simScale });
       const push = () =>
@@ -150,10 +152,11 @@ export function useMarket(settings: Settings) {
       }, SIM_MS);
       return () => clearInterval(id);
     }
+
     // Live: read the shared snapshot written by the background job — browsers never call Dhan directly.
     const poll = async () => {
       try {
-        const f = await call({ data: { instrument: profile.id } });
+        const f = await call({ data: { instrument: instrumentId } });
         if (!alive) return;
         const err = f.paused ?? (!f.configured ? `Live feed not configured — set Dhan details for ${profile.label} on the Admin page` : f.status === "error" ? f.error : null);
         setM((p) => ({
@@ -178,7 +181,7 @@ export function useMarket(settings: Settings) {
       alive = false;
       clearInterval(id);
     };
-  }, [settings.mode, settings.instrument, call]);
+  }, [settings.mode, settings.instrument, activeProfile?.id, call]);
 
   const [, force] = useState(0);
   useEffect(() => {
@@ -187,3 +190,4 @@ export function useMarket(settings: Settings) {
   }, []);
   return { ...m, nextRefreshIn: Math.max(0, nextAt.current - Date.now()) };
 }
+
