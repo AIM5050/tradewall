@@ -5,7 +5,7 @@ import { BookOpen, Radio, Shield, ChevronDown } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { M5 } from "@/lib/sim";
-import { evaluate, openTrade, stepTrade, type Trade } from "@/lib/engine";
+import { evaluate, openTrade, stepTrade, deskPulse, type Trade } from "@/lib/engine";
 import { useJournal, useMarket, useSettings } from "@/hooks/use-desk";
 import { INSTRUMENTS, type InstrumentProfile } from "@/lib/instruments";
 import { getDeskInstruments } from "@/lib/desk.functions";
@@ -154,6 +154,7 @@ export function Dashboard() {
 
       <main className="grid gap-3 p-3 lg:grid-cols-12">
         <div className="space-y-3 lg:col-span-8">
+          {ev && <DeskPulseCard ev={ev} label={profile.label} at={lastClosedT ?? null} />}
           <Panel title={`${profile.label} FUT · 5m${m.expiry ? ` · chain ${m.expiry}` : ""}`} right={<span className="font-mono text-[10px] text-muted-foreground">walls · 15m FVG · swings · CHoCH/BOS · CVD</span>}>
             <PriceChart candles={m.candles} ev={ev} trade={active} />
           </Panel>
@@ -211,5 +212,19 @@ function SignalCard({ s }: { s: NonNullable<ReturnType<typeof evaluate>["signal"
         </div>
       )}
     </div>
+  );
+}
+
+function DeskPulseCard({ ev, label, at }: { ev: NonNullable<ReturnType<typeof evaluate>>; label: string; at: number | null }) {
+  const p = deskPulse(ev);
+  const tone = p.tone === "BULL" ? "border-bull/40 text-bull" : p.tone === "BEAR" ? "border-bear/40 text-bear" : "border-border text-muted-foreground";
+  return (
+    <section className={cn("rounded-md border-l-4 border bg-card px-3 py-2", tone)}>
+      <div className="mb-1 font-mono text-[10px] uppercase tracking-widest">
+        Desk pulse · {label} 5m{at ? ` · as of ${new Date(at + M5).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit", timeZone: "Asia/Kolkata" })} IST` : ""}
+      </div>
+      <p className="text-sm text-foreground"><span className="font-mono text-[11px] text-muted-foreground">State · </span>{p.state}</p>
+      <p className="text-sm text-foreground"><span className="font-mono text-[11px] text-muted-foreground">Tactics · </span>{p.tactics}</p>
+    </section>
   );
 }

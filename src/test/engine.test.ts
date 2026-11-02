@@ -47,3 +47,20 @@ describe("Nifty profile", () => {
     expect(s.sl).toBe(24475);
   });
 });
+
+describe("Desk pulse", () => {
+  it("calls out a large gap down below PDL with sellers in control", async () => {
+    const { deskPulse } = await import("@/lib/engine");
+    const ev = {
+      price: 22700, profile: { wallZone: 40 },
+      anchors: { pdc: 23085, sessionOpen: 22773, pdh: 23120, pdl: 22820, vwap: 22760, pdRange: 300 },
+      cvdSlope: -50, ms: { trend: "BEAR" }, futuresParticipation: "SHORT_BUILDUP", volumeRatio: 1.45,
+      analysis: { netGex: -24.8, callWall: 22800, putWall: 22500 }, signal: null, entriesOpen: true, loc: { ok: false, label: "" },
+    } as never;
+    const p = deskPulse(ev);
+    expect(p.tone).toBe("BEAR");
+    expect(p.state).toContain("Gap down 312 pts");
+    expect(p.state).toContain("below PDL 22820");
+    expect(p.tactics).toContain("sellers adding fresh shorts");
+  });
+});
