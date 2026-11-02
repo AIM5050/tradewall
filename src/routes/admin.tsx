@@ -13,6 +13,7 @@ import {
   Sliders,
   Layers,
   Plus,
+  Trash2,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -23,6 +24,7 @@ import {
   adminLoad,
   adminSave,
   adminSaveInstrument,
+  adminDeleteInstrument,
   adminTestDhan,
   adminLookup,
   adminTelegramChats,
@@ -53,6 +55,7 @@ function AdminPage() {
   const fnLoad = useServerFn(adminLoad);
   const fnSave = useServerFn(adminSave);
   const fnSaveInst = useServerFn(adminSaveInstrument);
+  const fnDeleteInst = useServerFn(adminDeleteInstrument);
   const fnTestDhan = useServerFn(adminTestDhan);
   const fnLookup = useServerFn(adminLookup);
   const fnTgChats = useServerFn(adminTelegramChats);
@@ -164,6 +167,20 @@ function AdminPage() {
       loadConfig(pin);
     } catch (e) {
       toast.error("Failed to update instrument");
+    }
+  };
+
+  const handleDeleteInst = async (inst: InstrumentRow) => {
+    if (!window.confirm(`Remove ${inst.label} from the desk? Background scanning for it stops immediately.`)) return;
+    setBusy(`delete-${inst.id}`);
+    try {
+      await fnDeleteInst({ data: { pin, id: inst.id } });
+      toast.success(`${inst.label} removed`);
+      loadConfig(pin);
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Failed to remove instrument");
+    } finally {
+      setBusy(null);
     }
   };
 
@@ -421,6 +438,16 @@ function AdminPage() {
                         disabled={busy === `lookup-${inst.id}`}
                       >
                         <Search className="mr-1 h-3 w-3" /> Auto Scrip
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        aria-label={`Remove ${inst.label}`}
+                        onClick={() => handleDeleteInst(inst)}
+                        disabled={busy === `delete-${inst.id}`}
+                        className="text-bear hover:text-bear"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
                       </Button>
                     </div>
                   </div>

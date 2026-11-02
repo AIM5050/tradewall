@@ -42,8 +42,8 @@ export const getDeskFeed = createServerFn({ method: "POST" })
       db.from("desk_instruments").select("fut_id, fut_symbol").eq("id", data.instrument).maybeSingle(),
     ]);
 
-    const futId = instRow?.fut_id || (data.instrument === "NIFTY" ? cfg?.nifty_fut_id : cfg?.crude_fut_id);
-    const futSymbol = instRow?.fut_symbol || (data.instrument === "NIFTY" ? cfg?.nifty_fut_symbol : cfg?.crude_fut_symbol) || "";
+    const futId = instRow?.fut_id || (data.instrument === "NIFTY" ? cfg?.nifty_fut_id : data.instrument === "CRUDEOIL" ? cfg?.crude_fut_id : "");
+    const futSymbol = instRow?.fut_symbol || (data.instrument === "NIFTY" ? cfg?.nifty_fut_symbol : data.instrument === "CRUDEOIL" ? cfg?.crude_fut_symbol : "") || "";
 
     return {
       candles: (st?.candles as Candle[] | undefined) ?? [],
@@ -174,8 +174,11 @@ export const adminLookup = createServerFn({ method: "POST" })
   .inputValidator((d: unknown) => pinOnly.extend({ instrument: z.string().min(1) }).parse(d))
   .handler(async ({ data }) => {
     await checkPin(data.pin);
+    const db = await admin();
+    const { data: row } = await db.from("desk_instruments").select("*").eq("id", data.instrument).maybeSingle();
+    const { profileFromRow } = await import("./instrument-row");
     const { dhanRequest } = await import("./dhan-core");
-    return dhanRequest({ clientId: "", token: "", action: "scrip", payload: { instrument: data.instrument } }) as Promise<{ securityId: string; symbol: string; expiry: string }>;
+    return dhanRequest({ clientId: "", token: "", action: "scrip", payload: { instrument: data.instrument }, ...(row ? { profile: profileFromRow(row as never) } : {}) }) as Promise<{ securityId: string; symbol: string; expiry: string }>;
   });
 
 export const adminTelegramChats = createServerFn({ method: "POST" })

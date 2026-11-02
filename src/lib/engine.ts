@@ -18,7 +18,7 @@ export function toTF(candles: Candle[], tfMs: number): Candle[] {
     const bucket = Math.floor(c.t / tfMs) * tfMs;
     if (!cur || cur.t !== bucket) {
       if (cur) out.push(cur);
-      cur = { t: bucket, o: c.o, h: c.h, l: c.l, c: c.c, v: c.v, d: c.d ?? 0, oi: c.oi };
+      cur = { t: bucket, o: c.o, h: c.h, l: c.l, c: c.c, v: c.v, d: c.d ?? 0, ...(c.oi != null ? { oi: c.oi } : {}) };
     } else {
       cur.h = Math.max(cur.h, c.h);
       cur.l = Math.min(cur.l, c.l);
@@ -227,8 +227,8 @@ export function analyzeChain(chain: Strike[], spot: number, lot = 100, wallBand 
       ...s,
       ceOI,
       peOI,
-      ceDelta,
-      peDelta,
+      ...(ceDelta != null ? { ceDelta } : {}),
+      ...(peDelta != null ? { peDelta } : {}),
       gex,
     };
   });
@@ -768,11 +768,14 @@ export type Trade = Signal & {
   points?: number;
   rr?: number;
   autopsy?: string;
+  demo?: boolean;
 };
 
-export function openTrade(s: Signal, t: number): Trade {
+export function openTrade(s: Omit<Signal, "id" | "rrT1" | "rrT2"> & Partial<Pick<Signal, "id" | "rrT1" | "rrT2">>, t: number): Trade {
   return {
     ...s,
+    rrT1: s.rrT1 ?? Math.round((Math.abs(s.t1 - s.entry) / (s.risk || 1)) * 10) / 10,
+    rrT2: s.rrT2 ?? Math.round((Math.abs(s.t2 - s.entry) / (s.risk || 1)) * 10) / 10,
     id: `${t}-${s.dir}`,
     openedAt: t,
     initialSl: s.sl,
@@ -955,4 +958,59 @@ export function journalStats(trades: Trade[]) {
     equity,
     closed,
   };
+}
+
+// ---------------- Desk Pulse (2-line plain-English brief) ----------------
+export type DeskPulse = { tone: "BULL" | "BEAR" | "NEUTRAL"; state: string; tactics: string };
+
+const FLOW_TEXT: Record<string, string> = {
+  LONG_BUILDUP: "buyers adding fresh longs",
+  SHORT_BUILDUP: "sellers adding fresh shorts",
+  SHORT_COVERING: "shorts covering (squeeze fuel)",
+  LONG_UNWINDING: "longs exiting",
+  FLAT: "futures OI flat",
+  UNAVAILABLE: "futures OI unavailable",
+};
+
+/** Two-line read of what is happening now, derived only from the evaluation (refreshes per closed 5m candle). */
+export function deskPulse(ev: Evaluation): DeskPulse {
+  const { anchors: a, price, profile: P, analysis } = ev;
+  const r = (v: number) => Math.round(v * 10) / 10;
+  const parts: string[] = [];
+
+  // Line 1 — gap, where price sits vs yesterday and today's value
+  if (a.pdc != null && a.sessionOpen != null) {
+    const gap = a.sessionOpen - a.pdc;
+    const big = Math.max(P.wallZone * 3, (a.pdRange ?? 0) * 0.3);
+    if (Math.abs(gap) >= big) parts.push(`Gap ${gap > 0 ? "up" : "down"} ${Math.abs(r(gap))} pts vs PDC ${a.pdc}`);
+    else parts.push(`Normal open (${gap >= 0 ? "+" : ""}${r(gap)} vs PDC)`);
+  }
+  if (a.pdh != null && price > a.pdh) parts.push(`above PDH ${a.pdh}`);
+  else if (a.pdl != null && price < a.pdl) parts.push(`below PDL ${a.pdl}`);
+  else if (a.pdh != null && a.pdl != null) parts.push(`inside yesterday's range ${a.pdl}–${a.pdh}`);
+  if (a.vwap != null) parts.push(`${price >= a.vwap ? "above" : "below"} VWAP ${r(a.vwap)}`);
+
+  // Who is in control: combine VWAP side, CVD slope and 5m trend
+  let s = 0;
+  if (a.vwap != null) s += price >= a.vwap ? 1 : -1;
+  s += ev.cvdSlope > 0 ? 1 : ev.cvdSlope < 0 ? -1 : 0;
+  s += ev.ms.trend === "BULL" ? 1 : ev.ms.trend === "BEAR" ? -1 : 0;
+  const tone: DeskPulse["tone"] = s >= 2 ? "BULL" : s <= -2 ? "BEAR" : "NEUTRAL";
+  const control = tone === "BULL" ? "buyers in control" : tone === "BEAR" ? "sellers in control" : "two-way auction";
+  const state = `${parts.join(" · ")} — ${control}.`;
+
+  // Line 2 — flow, gamma, and what to do
+  const flow = FLOW_TEXT[ev.futuresParticipation] ?? "";
+  const vol = ev.volumeRatio >= 1.25 ? ` on ${ev.volumeRatio.toFixed(1)}x volume` : ev.volumeRatio < 0.7 ? " on thin volume" : "";
+  const gex = analysis.netGex < 0 ? "−GEX: moves can accelerate" : "+GEX: expect pinning/mean-reversion";
+  let plan: string;
+  const stretched = a.vwap != null && Math.abs(price - a.vwap) > P.wallZone * 2.5;
+  if (ev.signal) plan = `${ev.signal.grade ?? "A+"} ${ev.signal.dir} live @ ${ev.signal.entry}, SL ${ev.signal.sl}.`;
+  else if (!ev.entriesOpen) plan = "Entry window closed — manage/exit only.";
+  else if (stretched) plan = `Stretched from VWAP — don't chase; wait for retest toward ${r(a.vwap!)}${tone === "BEAR" && a.pdl != null && price < a.pdl ? ` / PDL ${a.pdl}` : tone === "BULL" && a.pdh != null && price > a.pdh ? ` / PDH ${a.pdh}` : ""}.`;
+  else if (ev.loc.ok) plan = `In zone (${ev.loc.label}) — wait for aligned 5m CHoCH/BOS.`;
+  else plan = `No man's land — next levels: Call Wall ${analysis.callWall}, Put Wall ${analysis.putWall}.`;
+  const tactics = `${flow ? flow[0]!.toUpperCase() + flow.slice(1) : ""}${vol}; ${gex}. ${plan}`;
+
+  return { tone, state, tactics };
 }

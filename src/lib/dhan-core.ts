@@ -1,10 +1,11 @@
 import type { Candle, Strike } from "./sim";
-import { INSTRUMENTS, type InstrumentId } from "./instruments";
+import { INSTRUMENTS, type InstrumentId, type InstrumentProfile } from "./instruments";
 
 const BASE = "https://api.dhan.co/v2";
 const SCRIP_URL = "https://images.dhan.co/api-data/api-scrip-master.csv";
 
-type Input = { clientId: string; token: string; action: string; payload?: Record<string, unknown> };
+/** `profile` carries admin-onboarded instruments (GOLD, NATURALGAS…); without it only built-ins resolve. */
+type Input = { clientId: string; token: string; action: string; payload?: Record<string, unknown>; profile?: InstrumentProfile };
 
 function istString(d: Date) {
   const ist = new Date(d.getTime() + 330 * 60000);
@@ -28,7 +29,10 @@ export async function dhanRequest(data: Input) {
       return JSON.parse(txt);
     };
     const p = data.payload ?? {};
-    const inst = INSTRUMENTS[(p["instrument"] as InstrumentId) in INSTRUMENTS ? (p["instrument"] as InstrumentId) : "CRUDEOIL"];
+    const reqId = String(p["instrument"] ?? "");
+    const resolved = data.profile ?? (reqId in INSTRUMENTS ? INSTRUMENTS[reqId as InstrumentId] : null);
+    if (!resolved && data.action !== "profile") throw new Error(`Unknown instrument "${reqId}" — onboard it in Admin first`);
+    const inst = resolved as InstrumentProfile;
 
     switch (data.action) {
       case "profile": {
