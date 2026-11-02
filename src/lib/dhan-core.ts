@@ -31,7 +31,7 @@ export async function dhanRequest(data: Input) {
     const p = data.payload ?? {};
     const reqId = String(p["instrument"] ?? "");
     const resolved = data.profile ?? (reqId in INSTRUMENTS ? INSTRUMENTS[reqId as InstrumentId] : null);
-    if (!inst && data.action !== "profile") throw new Error(`Unknown instrument "${reqId}" — onboard it in Admin first`);
+    if (!resolved && data.action !== "profile") throw new Error(`Unknown instrument "${reqId}" — onboard it in Admin first`);
     const inst = resolved as InstrumentProfile;
 
     switch (data.action) {
