@@ -189,7 +189,7 @@ function SignalCard({ s }: { s: NonNullable<ReturnType<typeof evaluate>["signal"
       <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-sm">
         <div className="flex items-center gap-2">
           <span className={cn("text-base font-bold", s.dir === "BUY" ? "text-bull" : "text-bear")}>{s.dir}</span>
-          <span className={cn("rounded px-1.5 py-0.5 text-xs font-bold", s.grade.startsWith("AAA") ? "bg-bull/20 text-bull" : "bg-primary/20 text-primary")}>
+          <span className={cn("rounded px-1.5 py-0.5 text-xs font-bold", s.grade?.startsWith("AAA") ? "bg-bull/20 text-bull" : "bg-primary/20 text-primary")}>
             {s.grade}
           </span>
           <span className="text-xs text-muted-foreground">{s.confidence}% conf</span>

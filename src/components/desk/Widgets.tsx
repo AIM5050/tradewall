@@ -159,7 +159,7 @@ export function TradeMonitor({ trade, price }: { trade: Trade | null; price: num
         <div className="flex items-center gap-2">
           <span className={cn("text-lg font-bold", bull ? "text-bull" : "text-bear")}>{trade.dir} @ {trade.entry}</span>
           {trade.grade && (
-            <span className={cn("rounded px-1.5 py-0.5 text-[10px] font-bold", trade.grade === "AAA" ? "bg-bull/20 text-bull" : "bg-primary/20 text-primary")}>
+            <span className={cn("rounded px-1.5 py-0.5 text-[10px] font-bold", trade.grade?.startsWith("AAA") ? "bg-bull/20 text-bull" : "bg-primary/20 text-primary")}>
               {trade.grade}
             </span>
           )}

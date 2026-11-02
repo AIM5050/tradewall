@@ -18,7 +18,7 @@ export function toTF(candles: Candle[], tfMs: number): Candle[] {
     const bucket = Math.floor(c.t / tfMs) * tfMs;
     if (!cur || cur.t !== bucket) {
       if (cur) out.push(cur);
-      cur = { t: bucket, o: c.o, h: c.h, l: c.l, c: c.c, v: c.v, d: c.d ?? 0, oi: c.oi };
+      cur = { t: bucket, o: c.o, h: c.h, l: c.l, c: c.c, v: c.v, d: c.d ?? 0, ...(c.oi != null ? { oi: c.oi } : {}) };
     } else {
       cur.h = Math.max(cur.h, c.h);
       cur.l = Math.min(cur.l, c.l);
@@ -227,8 +227,8 @@ export function analyzeChain(chain: Strike[], spot: number, lot = 100, wallBand 
       ...s,
       ceOI,
       peOI,
-      ceDelta,
-      peDelta,
+      ...(ceDelta != null ? { ceDelta } : {}),
+      ...(peDelta != null ? { peDelta } : {}),
       gex,
     };
   });
@@ -768,9 +768,10 @@ export type Trade = Signal & {
   points?: number;
   rr?: number;
   autopsy?: string;
+  demo?: boolean;
 };
 
-export function openTrade(s: Signal, t: number): Trade {
+export function openTrade(s: Omit<Signal, "id" | "rrT1" | "rrT2"> & Partial<Pick<Signal, "id" | "rrT1" | "rrT2">>, t: number): Trade {
   return {
     ...s,
     id: `${t}-${s.dir}`,
