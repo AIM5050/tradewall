@@ -44,8 +44,9 @@ export async function runDeskSync(db: Admin, now = Date.now()) {
       // 200ms throttle to protect Dhan's 10 req/s rate limit
       await new Promise((r) => setTimeout(r, 200));
 
-      const futId = P.id === "NIFTY" ? (cfg.nifty_fut_id || P.symbolPrefix) : (cfg.crude_fut_id || P.symbolPrefix);
-      const rowFutId = rawRows.find((r) => r.id === id)?.fut_id || futId;
+      // Legacy config IDs only apply to the two built-ins; onboarded instruments must use their own linked scrip.
+      const legacy = id === "NIFTY" ? cfg.nifty_fut_id : id === "CRUDEOIL" ? cfg.crude_fut_id : "";
+      const rowFutId = rawRows.find((r) => r.id === id)?.fut_id || legacy;
       if (!rowFutId) { out[id] = "no futures ID"; continue; }
 
       const creds = { clientId: cfg.client_id, token: cfg.token };
@@ -53,11 +54,11 @@ export async function runDeskSync(db: Admin, now = Date.now()) {
 
       try {
         const [intra, ltpRes] = await Promise.all([
-          dhanRequest({ ...creds, action: "intraday", payload }) as Promise<{ candles: Candle[] }>,
-          dhanRequest({ ...creds, action: "ltp", payload }) as Promise<{ ltp: number | null }>,
+          dhanRequest({ ...creds, profile: P, action: "intraday", payload }) as Promise<{ candles: Candle[] }>,
+          dhanRequest({ ...creds, profile: P, action: "ltp", payload }) as Promise<{ ltp: number | null }>,
         ]);
         let chainRes: { chain: Strike[]; expiry: string | null } | null = null;
-        try { chainRes = (await dhanRequest({ ...creds, action: "optionchain", payload })) as unknown as { chain: Strike[]; expiry: string | null }; } catch (e) { console.error("chain", e); }
+        try { chainRes = (await dhanRequest({ ...creds, profile: P, action: "optionchain", payload })) as unknown as { chain: Strike[]; expiry: string | null }; } catch (e) { console.error("chain", e); }
 
         const { data: prev } = await db.from("desk_state").select("last_closed_t, chain, expiry").eq("instrument", id).maybeSingle();
         const candles = intra.candles.slice(-400);
