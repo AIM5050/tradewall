@@ -774,6 +774,8 @@ export type Trade = Signal & {
 export function openTrade(s: Omit<Signal, "id" | "rrT1" | "rrT2"> & Partial<Pick<Signal, "id" | "rrT1" | "rrT2">>, t: number): Trade {
   return {
     ...s,
+    rrT1: s.rrT1 ?? Math.round((Math.abs(s.t1 - s.entry) / (s.risk || 1)) * 10) / 10,
+    rrT2: s.rrT2 ?? Math.round((Math.abs(s.t2 - s.entry) / (s.risk || 1)) * 10) / 10,
     id: `${t}-${s.dir}`,
     openedAt: t,
     initialSl: s.sl,

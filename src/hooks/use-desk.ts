@@ -59,7 +59,7 @@ function seedJournal(): Trade[] {
   ];
   const setups = ["5m CHoCH ↑ @ Put Wall 5850", "5m BOS ↓ @ Call Wall 6050", "5m BOS ↑ @ 15m BULL FVG", "5m CHoCH ↓ @ 15m BEAR FVG"];
   return rows.map(([dir, entry, sl, t1, t2, exit, t1Hit], i) => {
-    const sig: Signal = {
+    const sig: Parameters<typeof openTrade>[0] = {
       dir: dir as "BUY" | "SELL",
       entry,
       sl,
