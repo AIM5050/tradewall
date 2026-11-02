@@ -16,7 +16,6 @@ import { Panel, TierPanel, TradeMonitor, WallMap } from "./Widgets";
 
 export function Dashboard() {
   const [settings, saveSettings] = useSettings();
-  const m = useMarket(settings);
   const fnGetInsts = useServerFn(getDeskInstruments);
   const [availableInsts, setAvailableInsts] = useState<InstrumentRow[]>([]);
 
@@ -29,6 +28,9 @@ export function Dashboard() {
     if (activeRow) return profileFromRow(activeRow);
     return builtinProfile(settings.instrument);
   }, [activeRow, settings.instrument]);
+
+  const m = useMarket(settings, profile);
+
 
   const tradeKey = `${settings.mode}-${profile.id}-`;
   const { trades, upsert } = useJournal();
