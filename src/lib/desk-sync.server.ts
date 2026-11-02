@@ -33,8 +33,12 @@ export async function runDeskSync(db: Admin, now = Date.now()) {
 
   const notify = async (html: string) => {
     if (!cfg.alerts_enabled || !cfg.telegram_chat_id) return;
-    try { await sendTelegram(cfg.telegram_chat_id, html); } catch (e) { console.error("telegram", e); }
+    const targets = cfg.telegram_chat_id.split(",").map((s: string) => s.trim()).filter(Boolean);
+    for (const chatId of targets) {
+      try { await sendTelegram(chatId, html); } catch (e) { console.error("telegram", chatId, e); }
+    }
   };
+
 
   const flags: EngineFlags = (cfg.engine_flags as EngineFlags | undefined) ?? DEFAULT_FLAGS;
 
