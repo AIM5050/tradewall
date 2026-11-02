@@ -61,6 +61,6 @@ describe("Desk pulse", () => {
     expect(p.tone).toBe("BEAR");
     expect(p.state).toContain("Gap down 312 pts");
     expect(p.state).toContain("below PDL 22820");
-    expect(p.tactics).toContain("sellers adding fresh shorts");
+    expect(p.tactics).toContain("Sellers adding fresh shorts");
   });
 });
