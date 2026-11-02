@@ -102,7 +102,7 @@ const saveSchema = pinOnly.extend({
   crudeFutSymbol: z.string().max(100),
   niftyFutId: z.string().max(30),
   niftyFutSymbol: z.string().max(100),
-  telegramChatId: z.string().max(40),
+  telegramChatId: z.string().max(300),
   alertsEnabled: z.boolean(),
   engineFlags: z.object({
     sessionWindows: z.boolean(),
