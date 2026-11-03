@@ -95,6 +95,13 @@ export function Dashboard() {
     ? availableInsts
     : Object.keys(INSTRUMENTS).map((id) => ({ id, label: INSTRUMENTS[id as keyof typeof INSTRUMENTS].label, exchange: INSTRUMENTS[id as keyof typeof INSTRUMENTS].exchange }));
 
+  const instLabel = (id: string) =>
+    availableInsts.find((r) => r.id === id)?.label ?? INSTRUMENTS[id as keyof typeof INSTRUMENTS]?.label ?? id;
+  const jumpTo = (id: string) => {
+    setAlerts([]);
+    saveSettings({ ...settings, instrument: id as never });
+  };
+
   return (
     <div className="min-h-screen bg-background text-foreground">
       <header className="sticky top-0 z-20 flex flex-wrap items-center gap-4 border-b border-border bg-background/95 px-4 py-2 backdrop-blur">
