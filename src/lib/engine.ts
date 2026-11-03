@@ -68,11 +68,25 @@ export function findFVGs(candles: Candle[], tf: "5m" | "15m" | "1h" = "15m"): FV
   return fvgs.slice(-8);
 }
 
-export function findFVGsTF(closed5m: Candle[]): { f15: FVG[]; f60: FVG[]; all: FVG[] } {
+export function findFVGsTF(closed5m: Candle[]): { f5: FVG[]; f15: FVG[]; f60: FVG[]; all: FVG[] } {
+  const f5 = findFVGs(closed5m, "5m");
   const f15 = findFVGs(to15m(closed5m), "15m");
   const f60 = findFVGs(to60m(closed5m), "1h");
-  return { f15, f60, all: [...f60, ...f15] };
+  return { f5, f15, f60, all: [...f60, ...f15, ...f5] };
 }
+
+/** ICT Inversion FVG (IFVG) helper:
+ * - BUY is supported by un-inverted BULL FVG (support) OR inverted BEAR FVG (flipped resistance to support).
+ * - SELL is supported by un-inverted BEAR FVG (resistance) OR inverted BULL FVG (flipped support to resistance).
+ */
+export function fvgSupportsDir(f: FVG, dir: "BUY" | "SELL"): boolean {
+  if (dir === "BUY") {
+    return (!f.inverted && f.kind === "BULL") || (f.inverted === true && f.kind === "BEAR");
+  } else {
+    return (!f.inverted && f.kind === "BEAR") || (f.inverted === true && f.kind === "BULL");
+  }
+}
+
 
 // ---------------- Multi-timeframe Session Anchors ----------------
 export type SessionAnchors = {
@@ -352,18 +366,23 @@ export type LocationCheck = { ok: boolean; nearWall: "CALL" | "PUT" | null; insi
 export function locationFilter(price: number, a: Pick<ChainAnalysis, "callWall" | "putWall">, fvgs: FVG[], wallZone = WALL_ZONE, anchors?: SessionAnchors): LocationCheck {
   const nearCall = Math.abs(price - a.callWall) <= wallZone;
   const nearPut = Math.abs(price - a.putWall) <= wallZone;
-  const inside = fvgs.filter((f) => !f.inverted && price >= f.low && price <= f.high);
+  // Recognizes both standard active FVGs and active Inversion FVGs (IFVGs)
+  const inside = fvgs.filter((f) => price >= f.low && price <= f.high && (!f.mitigated || f.inverted));
   const nearPdh = anchors?.pdh != null && Math.abs(price - anchors.pdh) <= wallZone;
   const nearPdl = anchors?.pdl != null && Math.abs(price - anchors.pdl) <= wallZone;
   const ok = nearCall || nearPut || inside.length > 0 || nearPdh || nearPdl;
+  const topFvg = inside[0];
   const label = nearCall ? `Near Call Wall (${a.callWall})`
     : nearPut ? `Near Put Wall (${a.putWall})`
     : nearPdh ? `Near PDH (${anchors!.pdh})`
     : nearPdl ? `Near PDL (${anchors!.pdl})`
-    : inside[0] ? `Inside ${inside[0].tf ?? "15m"} ${inside[0].kind} FVG`
+    : topFvg ? (topFvg.inverted
+        ? `Inside ${topFvg.tf ?? "15m"} IFVG (${topFvg.kind === "BULL" ? "Bearish Resistance" : "Bullish Support"})`
+        : `Inside ${topFvg.tf ?? "15m"} ${topFvg.kind} FVG`)
     : "Mid-range";
   return { ok, nearWall: nearCall ? "CALL" : nearPut ? "PUT" : null, inside, label };
 }
+
 
 export type Swing = { i: number; t: number; price: number; kind: "H" | "L" };
 export type StructEvent = { i: number; t: number; type: "CHoCH" | "BOS"; dir: "BULL" | "BEAR"; level: number; price: number };
@@ -640,11 +659,60 @@ export function evaluate(
     return { adj, ev, bl };
   };
 
-  const addCandidate = (setupType: SetupType, dir: "BUY" | "SELL", score: number, evidence: string[], blockers: string[]) => {
+   const addCandidate = (setupType: SetupType, dir: "BUY" | "SELL", score: number, evidence: string[], blockers: string[]) => {
     const htf = htfCtx(dir);
     let adjusted = score + htf.adj;
     const extraEv: string[] = [];
     const extraBl: string[] = [];
+    let disqualified = false;
+
+    // 1. OPPOSING 1H FVG ROADBLOCK GUARD (Kills Gold Trade 1)
+    // Never short into an opposing 1h Bull FVG or buy into an opposing 1h Bear FVG
+    if (htf.bl.some((b) => b.includes("Inside opposing 1h"))) {
+      disqualified = true;
+      extraBl.push(`Disqualified: Sitting directly inside opposing 1h ${dir === "BUY" ? "Bearish" : "Bullish"} FVG roadblock`);
+    }
+
+    // 2. HIGHER TIMEFRAME 1H STRUCTURE GUARD (Kills Gold Trade 2)
+    // Continuation & Breakout trades must NEVER fight higher timeframe (1h) trend
+    if (setupType !== "DEFENDED_CALL_WALL_REVERSAL" && setupType !== "DEFENDED_PUT_WALL_REVERSAL") {
+      const oppTrend = dir === "BUY" ? "BEAR" : "BULL";
+      if (trend60 === oppTrend) {
+        disqualified = true;
+        extraBl.push(`Disqualified: Higher timeframe (1h) macro structure is ${trend60}`);
+      }
+    }
+
+    // 3. INTRADAY VWAP INVENTORY GUARD (Kills Gold Trade 2)
+    // Never short continuation trades when price is significantly above VWAP (+1000 pts trap)
+    // Never buy continuation trades when price is significantly below VWAP
+    if (anchors.vwap != null && setupType !== "DEFENDED_CALL_WALL_REVERSAL" && setupType !== "DEFENDED_PUT_WALL_REVERSAL") {
+      if (dir === "SELL" && price > anchors.vwap + P.wallZone * 0.5) {
+        disqualified = true;
+        extraBl.push(`Disqualified: Price (+${Math.round(price - anchors.vwap)} pts) is above intraday VWAP (${anchors.vwap})`);
+      } else if (dir === "BUY" && price < anchors.vwap - P.wallZone * 0.5) {
+        disqualified = true;
+        extraBl.push(`Disqualified: Price (-${Math.round(anchors.vwap - price)} pts) is below intraday VWAP (${anchors.vwap})`);
+      }
+    }
+
+    // 4. OPENING 15-MINUTE PRICE DISCOVERY COOLDOWN (Kills Gold Trade 3)
+    // Prevent breakout/continuation gap traps during initial 15 minutes of session open
+    const isOpeningDiscovery = minNow < P.sessionStart + 15;
+    if (isOpeningDiscovery && setupType !== "DEFENDED_CALL_WALL_REVERSAL" && setupType !== "DEFENDED_PUT_WALL_REVERSAL") {
+      disqualified = true;
+      extraBl.push("Disqualified: Session opening 15-minute price discovery cooldown");
+    }
+
+    // 5. ANTI-CHASE PIVOT DISTANCE GUARD (Kills 250-point max stop loss traps)
+    const recentPivot = [...ms.swings].reverse().find((s) => (dir === "BUY" ? s.kind === "L" && s.price < price : s.kind === "H" && s.price > price));
+    if (recentPivot) {
+      const rawDistance = dir === "BUY" ? price - recentPivot.price : recentPivot.price - price;
+      if (rawDistance + P.slBuffer >= P.maxRisk * 0.85) {
+        disqualified = true;
+        extraBl.push(`Disqualified: Entry overextended (${Math.round(rawDistance)} pts from swing pivot) — await pullback`);
+      }
+    }
 
     if (flags.sessionWindows) {
       if (inPrimeWindow) { adjusted += 3; extraEv.push("Prime session window active"); }
@@ -654,7 +722,7 @@ export function evaluate(
     if (isExpiryWindow()) { adjusted += 5; extraEv.push("0DTE expiry gamma squeeze active"); }
 
     const finalScore = Math.max(0, Math.min(99, adjusted));
-    const qualifies = score >= 70 && hasRecentStructure(dir);
+    const qualifies = !disqualified && finalScore >= 70 && hasRecentStructure(dir);
     const grade: "AAA" | "A+" | "B" | "WATCH" =
       finalScore >= 82 && volumeExpansion && (futuresParticipation === "LONG_BUILDUP" || futuresParticipation === "SHORT_COVERING" || futuresParticipation === "SHORT_BUILDUP" || futuresParticipation === "LONG_UNWINDING")
         ? "AAA"
@@ -712,17 +780,21 @@ export function evaluate(
       [...(hasRecentStructure("BUY") ? [] : ["Awaiting bullish 5m CHoCH/BOS trigger"])]);
   }
 
-   const directionEvent = recentEvents.at(-1);
+  const directionEvent = recentEvents.at(-1);
   if (loc.inside.length && directionEvent) {
     const dir = directionEvent.dir === "BULL" ? "BUY" : "SELL";
-    // Ensure we only enter SELL in a BEAR FVG (resistance) and BUY in a BULL FVG (support)
-    const matchingFvg = loc.inside.find((f) => f.kind === directionEvent.dir);
+    // Checks both standard FVGs and Inversion FVGs (IFVGs)
+    const matchingFvg = loc.inside.find((f) => fvgSupportsDir(f, dir));
     if (matchingFvg) {
       const cvdAligned = dir === "BUY" ? callDelta : bearDelta;
+      const fvgLabel = matchingFvg.inverted
+        ? `${matchingFvg.kind === "BULL" ? "Bearish" : "Bullish"} ${matchingFvg.tf ?? "15m"} IFVG`
+        : `${matchingFvg.kind} ${matchingFvg.tf ?? "15m"} FVG`;
       addCandidate("FVG_CONTINUATION", dir, 12 + 20 + (cvdAligned ? 15 : 0) + (volumeExpansion ? 10 : 0) + (oiSupports(dir) ? 10 : 0) + advisory(dir) + wallDataBonus,
-        [`Price is inside a ${directionEvent.dir} ${matchingFvg.tf ?? "15m"} FVG`, `Recent ${directionEvent.dir.toLowerCase()} 5m CHoCH/BOS`, ...(cvdAligned ? ["CVD proxy aligned"] : []), ...(oiSupports(dir) ? [`Futures OI: ${futuresParticipation.toLowerCase().replaceAll("_", " ")}`] : [])], futuresOiChange == null ? ["Futures OI unavailable"] : []);
+        [`Price is inside a ${fvgLabel}`, `Recent ${directionEvent.dir.toLowerCase()} 5m CHoCH/BOS`, ...(cvdAligned ? ["CVD proxy aligned"] : []), ...(oiSupports(dir) ? [`Futures OI: ${futuresParticipation.toLowerCase().replaceAll("_", " ")}`] : [])], futuresOiChange == null ? ["Futures OI unavailable"] : []);
     }
   }
+
 
   if (directionEvent && loc.ok && !bullBreakout && !bearBreakdown && !bullRetest && !bearRetest && !callRejection && !putRejection) {
     const dir = directionEvent.dir === "BULL" ? "BUY" : "SELL";
