@@ -594,6 +594,15 @@ export function evaluate(
     return isExpiryDay && minNow >= 780; // After 13:00 IST
   };
 
+   // 1. Wall proximity threshold: maximum points price is allowed to be past a wall
+  const maxWallDistance = Math.max(P.wallZone * 1.5, P.overextendPts || P.wallZone * 1.5);
+  const nearCall = Math.abs(last.c - analysis.callWall) <= P.wallZone;
+  const nearPut = Math.abs(last.c - analysis.putWall) <= P.wallZone;
+
+  // 2. Proximity gates: price must be fresh and within maxWallDistance from the wall
+  const inCallBreakoutZone = last.c > analysis.callWall && last.c <= analysis.callWall + maxWallDistance;
+  const inPutBreakdownZone = last.c < analysis.putWall && last.c >= analysis.putWall - maxWallDistance;
+
   const crossedCallWall = closed.slice(-6).some((c, i, a) => {
     const before = i === 0 ? closed[Math.max(0, closed.length - 7)] : a[i - 1];
     return before != null && before.c <= analysis.callWall && c.c > analysis.callWall;
@@ -603,12 +612,12 @@ export function evaluate(
     return before != null && before.c >= analysis.putWall && c.c < analysis.putWall;
   });
   const hasRecentStructure = (dir: "BUY" | "SELL") => recentEvents.some((event) => (dir === "BUY" ? event.dir === "BULL" : event.dir === "BEAR"));
-  const bullBreakout = last.c > analysis.callWall && (crossedCallWall || hasRecentStructure("BUY"));
-  const bearBreakdown = last.c < analysis.putWall && (crossedPutWall || hasRecentStructure("SELL"));
-  const bullRetest = !bullBreakout && last.c > analysis.callWall && last.l <= analysis.callWall + P.retestBand && closed.slice(-7, -1).some((c) => c.c > analysis.callWall);
-  const bearRetest = !bearBreakdown && last.c < analysis.putWall && last.h >= analysis.putWall - P.retestBand && closed.slice(-7, -1).some((c) => c.c < analysis.putWall);
-  const nearCall = Math.abs(last.c - analysis.callWall) <= P.wallZone;
-  const nearPut = Math.abs(last.c - analysis.putWall) <= P.wallZone;
+
+  // 3. Wall Breakout / Breakdown only fire if price is strictly in the proximity zone
+  const bullBreakout = inCallBreakoutZone && (crossedCallWall || (hasRecentStructure("BUY") && nearCall));
+  const bearBreakdown = inPutBreakdownZone && (crossedPutWall || (hasRecentStructure("SELL") && nearPut));
+  const bullRetest = !bullBreakout && inCallBreakoutZone && last.l <= analysis.callWall + P.retestBand && closed.slice(-7, -1).some((c) => c.c > analysis.callWall);
+  const bearRetest = !bearBreakdown && inPutBreakdownZone && last.h >= analysis.putWall - P.retestBand && closed.slice(-7, -1).some((c) => c.c < analysis.putWall);
   const callRejection = last.h >= analysis.callWall && last.c < analysis.callWall && last.c < last.o;
   const putRejection = last.l <= analysis.putWall && last.c > analysis.putWall && last.c > last.o;
   const wallsOverlap = Math.abs(analysis.callWall - analysis.putWall) <= P.overlapBand;
@@ -703,13 +712,18 @@ export function evaluate(
       [...(hasRecentStructure("BUY") ? [] : ["Awaiting bullish 5m CHoCH/BOS trigger"])]);
   }
 
-  const directionEvent = recentEvents.at(-1);
+   const directionEvent = recentEvents.at(-1);
   if (loc.inside.length && directionEvent) {
     const dir = directionEvent.dir === "BULL" ? "BUY" : "SELL";
-    const cvdAligned = dir === "BUY" ? callDelta : bearDelta;
-    addCandidate("FVG_CONTINUATION", dir, 12 + 20 + (cvdAligned ? 15 : 0) + (volumeExpansion ? 10 : 0) + (oiSupports(dir) ? 10 : 0) + advisory(dir) + wallDataBonus,
-      [`Price is inside a ${directionEvent.dir} 15m FVG`, `Recent ${directionEvent.dir.toLowerCase()} 5m CHoCH/BOS`, ...(cvdAligned ? ["CVD proxy aligned"] : []), ...(oiSupports(dir) ? [`Futures OI: ${futuresParticipation.toLowerCase().replaceAll("_", " ")}`] : [])], futuresOiChange == null ? ["Futures OI unavailable"] : []);
+    // Ensure we only enter SELL in a BEAR FVG (resistance) and BUY in a BULL FVG (support)
+    const matchingFvg = loc.inside.find((f) => f.kind === directionEvent.dir);
+    if (matchingFvg) {
+      const cvdAligned = dir === "BUY" ? callDelta : bearDelta;
+      addCandidate("FVG_CONTINUATION", dir, 12 + 20 + (cvdAligned ? 15 : 0) + (volumeExpansion ? 10 : 0) + (oiSupports(dir) ? 10 : 0) + advisory(dir) + wallDataBonus,
+        [`Price is inside a ${directionEvent.dir} ${matchingFvg.tf ?? "15m"} FVG`, `Recent ${directionEvent.dir.toLowerCase()} 5m CHoCH/BOS`, ...(cvdAligned ? ["CVD proxy aligned"] : []), ...(oiSupports(dir) ? [`Futures OI: ${futuresParticipation.toLowerCase().replaceAll("_", " ")}`] : [])], futuresOiChange == null ? ["Futures OI unavailable"] : []);
+    }
   }
+
   if (directionEvent && loc.ok && !bullBreakout && !bearBreakdown && !bullRetest && !bearRetest && !callRejection && !putRejection) {
     const dir = directionEvent.dir === "BULL" ? "BUY" : "SELL";
     addCandidate("STRUCTURE_CONTINUATION", dir, 12 + 20 + 15 + (volumeExpansion ? 10 : 0) + (oiSupports(dir) ? 10 : 0) + advisory(dir) + wallDataBonus,
