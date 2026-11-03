@@ -30,6 +30,32 @@ export const getDeskInstruments = createServerFn({ method: "GET" }).handler(asyn
   return ((data && data.length > 0) ? data : BUILTIN_ROWS) as InstrumentRow[];
 });
 
+export type OpenPosition = {
+  instrument: string; dir: "BUY" | "SELL"; entry: number; sl: number; t1: number; t2: number;
+  grade: string; confidence: number; openedAt: string | null; ltp: number | null; lastLog: string | null;
+};
+
+/** Public read: every OPEN trade across all instruments, for the dashboard header ribbon. */
+export const getOpenPositions = createServerFn({ method: "GET" }).handler(async (): Promise<OpenPosition[]> => {
+  const db = await admin();
+  const [{ data: rows }, { data: states }] = await Promise.all([
+    db.from("desk_trades").select("data, instrument, opened_at").eq("status", "OPEN").order("opened_at", { ascending: false }).limit(50),
+    db.from("desk_state").select("instrument, ltp"),
+  ]);
+  const ltpOf = new Map<string, number | null>((states ?? []).map((s) => [s.instrument as string, (s.ltp as number | null) ?? null]));
+  return (rows ?? [])
+    .map((r) => {
+      const t = r.data as unknown as Trade;
+      return {
+        instrument: (r.instrument as string) ?? t.instrument ?? "",
+        dir: t.dir, entry: t.entry, sl: t.sl, t1: t.t1, t2: t.t2, grade: t.grade, confidence: t.confidence,
+        openedAt: (r.opened_at as string | null) ?? null, ltp: ltpOf.get((r.instrument as string) ?? "") ?? null,
+        lastLog: t.log?.at(-1)?.text ?? null,
+      };
+    })
+    .filter((p) => p.instrument);
+});
+
 /** Public read of the shared server-side feed for any instrument. */
 export const getDeskFeed = createServerFn({ method: "POST" })
   .inputValidator((d: unknown) => z.object({ instrument: z.string().min(1).max(50) }).parse(d))
