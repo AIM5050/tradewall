@@ -8,7 +8,7 @@ import { M5 } from "@/lib/sim";
 import { evaluate, openTrade, stepTrade, deskPulse, type Trade } from "@/lib/engine";
 import { useJournal, useMarket, useSettings } from "@/hooks/use-desk";
 import { INSTRUMENTS, type InstrumentProfile } from "@/lib/instruments";
-import { getDeskInstruments } from "@/lib/desk.functions";
+import { getDeskInstruments, getOpenPositions, type OpenPosition } from "@/lib/desk.functions";
 import { type InstrumentRow, profileFromRow, builtinProfile } from "@/lib/instrument-row";
 import { useServerFn } from "@tanstack/react-start";
 import { PriceChart } from "./PriceChart";
@@ -17,11 +17,19 @@ import { Panel, TierPanel, TradeMonitor, WallMap } from "./Widgets";
 export function Dashboard() {
   const [settings, saveSettings] = useSettings();
   const fnGetInsts = useServerFn(getDeskInstruments);
+  const fnOpenPos = useServerFn(getOpenPositions);
   const [availableInsts, setAvailableInsts] = useState<InstrumentRow[]>([]);
+  const [openPos, setOpenPos] = useState<OpenPosition[]>([]);
 
   useEffect(() => {
     fnGetInsts().then(setAvailableInsts).catch(() => {});
   }, [fnGetInsts]);
+  useEffect(() => {
+    const load = () => fnOpenPos().then(setOpenPos).catch(() => {});
+    load();
+    const id = setInterval(load, 60000);
+    return () => clearInterval(id);
+  }, [fnOpenPos, settings.mode]);
 
   const activeRow = availableInsts.find((r) => r.id === settings.instrument);
   const profile: InstrumentProfile = useMemo(() => {
