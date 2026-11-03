@@ -48,7 +48,7 @@ export const getOpenPositions = createServerFn({ method: "GET" }).handler(async 
       const t = r.data as unknown as Trade;
       return {
         instrument: (r.instrument as string) ?? t.instrument ?? "",
-        dir: t.dir, entry: t.entry, sl: t.sl, t1: t.t1, t2: t.t2, grade: t.grade, confidence: t.confidence,
+        dir: t.dir, entry: t.entry, sl: t.sl, t1: t.t1, t2: t.t2, grade: t.grade ?? "", confidence: t.confidence ?? 0,
         openedAt: (r.opened_at as string | null) ?? null, ltp: ltpOf.get((r.instrument as string) ?? "") ?? null,
         lastLog: t.log?.at(-1)?.text ?? null,
       };
