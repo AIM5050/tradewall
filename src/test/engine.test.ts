@@ -19,16 +19,16 @@ describe("Trade card levels", () => {
   const swings = [{ i: 1, t: 0, price: 5850, kind: "L" as const }];
   const s = buildSignal("BUY", 5860, swings, [], walls, "test")!;
   it("places structural SL 2 pts beyond pivot low", () => expect(s.sl).toBe(5848));
-  it("sets T1 at 1:1.5 R:R", () => expect(s.t1).toBe(5878));
+  it("caps T1 at 2.0R (dynamic wall/FVG targeting)", () => expect(s.t1).toBe(5884));
   it("sets T2 at Max Pain", () => expect(s.t2).toBe(5950));
 });
 
 describe("Trade outcome", () => {
-  it("books 50% at T1 and scores a breakeven runner as a win", () => {
+  it("books 50% at T1 and closes a breakeven runner flat", () => {
     const tr = { ...openTrade({ dir: "BUY", entry: 5860, sl: 5860, t1: 5878, t2: 5950, risk: 12, setup: "x", setupType: "STRUCTURE_CONTINUATION", confidence: 72, grade: "A+", evidence: [] }, 0), t1Hit: true };
     const c = closeTrade(tr, 5860, 60000, "BE");
-    expect(c.points).toBe(9);
-    expect(c.outcome).toBe("WIN");
+    expect(c.points).toBe(0);
+    expect(c.outcome).toBe("BE");
   });
 });
 
