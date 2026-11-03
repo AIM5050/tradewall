@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useServerFn } from "@tanstack/react-start";
 import { createSim, type Candle, type Strike } from "@/lib/sim";
 import { getDeskFeed } from "@/lib/desk.functions";
-import { INSTRUMENTS, type InstrumentId } from "@/lib/instruments";
+import { INSTRUMENTS, type InstrumentId, type InstrumentProfile } from "@/lib/instruments";
 import { closeTrade, openTrade, type Signal, type Trade } from "@/lib/engine";
 
 export type Settings = {
@@ -125,7 +125,6 @@ export type MarketState = {
 const POLL_MS = 60000;
 const SIM_MS = 1500;
 
-// Replace lines 128-190 of src/hooks/use-desk.ts with this updated useMarket function:
 
 export function useMarket(settings: Settings, activeProfile?: InstrumentProfile) {
   const call = useServerFn(getDeskFeed);
