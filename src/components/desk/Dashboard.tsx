@@ -139,7 +139,25 @@ export function Dashboard() {
           </span>
         </div>
 
-        <div className="ml-auto flex items-center gap-4 font-mono text-[11px] text-muted-foreground">
+        <div className="ml-auto flex flex-wrap items-center justify-end gap-2 font-mono text-[11px] text-muted-foreground">
+          {openPos.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {openPos.map((p) => (
+                <button
+                  key={p.instrument}
+                  onClick={() => jumpTo(p.instrument)}
+                  title={`${p.grade} ${p.dir} · entry ${p.entry} · SL ${p.sl} · T1 ${p.t1} · T2 ${p.t2}${p.lastLog ? ` — ${p.lastLog}` : ""}`}
+                  className={cn(
+                    "flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-semibold uppercase transition-colors",
+                    p.dir === "BUY" ? "border-bull/40 text-bull hover:bg-bull/10" : "border-bear/40 text-bear hover:bg-bear/10",
+                    p.instrument === settings.instrument && "ring-1 ring-primary/60",
+                  )}
+                >
+                  {instLabel(p.instrument)} <span className="font-bold">{p.dir === "BUY" ? "▲" : "▼"}</span> {p.ltp ?? p.entry}
+                </button>
+              ))}
+            </div>
+          )}
           <span className="flex items-center gap-1.5">
             <span className={cn("h-2 w-2 rounded-full", connected ? "animate-pulse bg-bull" : m.status === "error" ? "bg-bear" : "bg-warn")} />
             {connected ? "CONNECTED" : m.status.toUpperCase()}
