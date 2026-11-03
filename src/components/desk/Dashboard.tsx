@@ -8,7 +8,7 @@ import { M5 } from "@/lib/sim";
 import { evaluate, openTrade, stepTrade, deskPulse, type Trade } from "@/lib/engine";
 import { useJournal, useMarket, useSettings } from "@/hooks/use-desk";
 import { INSTRUMENTS, type InstrumentProfile } from "@/lib/instruments";
-import { getDeskInstruments } from "@/lib/desk.functions";
+import { getDeskInstruments, getOpenPositions, type OpenPosition } from "@/lib/desk.functions";
 import { type InstrumentRow, profileFromRow, builtinProfile } from "@/lib/instrument-row";
 import { useServerFn } from "@tanstack/react-start";
 import { PriceChart } from "./PriceChart";
@@ -17,11 +17,19 @@ import { Panel, TierPanel, TradeMonitor, WallMap } from "./Widgets";
 export function Dashboard() {
   const [settings, saveSettings] = useSettings();
   const fnGetInsts = useServerFn(getDeskInstruments);
+  const fnOpenPos = useServerFn(getOpenPositions);
   const [availableInsts, setAvailableInsts] = useState<InstrumentRow[]>([]);
+  const [openPos, setOpenPos] = useState<OpenPosition[]>([]);
 
   useEffect(() => {
     fnGetInsts().then(setAvailableInsts).catch(() => {});
   }, [fnGetInsts]);
+  useEffect(() => {
+    const load = () => fnOpenPos().then(setOpenPos).catch(() => {});
+    load();
+    const id = setInterval(load, 60000);
+    return () => clearInterval(id);
+  }, [fnOpenPos, settings.mode]);
 
   const activeRow = availableInsts.find((r) => r.id === settings.instrument);
   const profile: InstrumentProfile = useMemo(() => {
@@ -87,6 +95,13 @@ export function Dashboard() {
     ? availableInsts
     : Object.keys(INSTRUMENTS).map((id) => ({ id, label: INSTRUMENTS[id as keyof typeof INSTRUMENTS].label, exchange: INSTRUMENTS[id as keyof typeof INSTRUMENTS].exchange }));
 
+  const instLabel = (id: string) =>
+    availableInsts.find((r) => r.id === id)?.label ?? INSTRUMENTS[id as keyof typeof INSTRUMENTS]?.label ?? id;
+  const jumpTo = (id: string) => {
+    setAlerts([]);
+    saveSettings({ ...settings, instrument: id as never });
+  };
+
   return (
     <div className="min-h-screen bg-background text-foreground">
       <header className="sticky top-0 z-20 flex flex-wrap items-center gap-4 border-b border-border bg-background/95 px-4 py-2 backdrop-blur">
@@ -124,7 +139,25 @@ export function Dashboard() {
           </span>
         </div>
 
-        <div className="ml-auto flex items-center gap-4 font-mono text-[11px] text-muted-foreground">
+        <div className="ml-auto flex flex-wrap items-center justify-end gap-2 font-mono text-[11px] text-muted-foreground">
+          {openPos.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {openPos.map((p) => (
+                <button
+                  key={p.instrument}
+                  onClick={() => jumpTo(p.instrument)}
+                  title={`${p.grade} ${p.dir} · entry ${p.entry} · SL ${p.sl} · T1 ${p.t1} · T2 ${p.t2}${p.lastLog ? ` — ${p.lastLog}` : ""}`}
+                  className={cn(
+                    "flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-semibold uppercase transition-colors",
+                    p.dir === "BUY" ? "border-bull/40 text-bull hover:bg-bull/10" : "border-bear/40 text-bear hover:bg-bear/10",
+                    p.instrument === settings.instrument && "ring-1 ring-primary/60",
+                  )}
+                >
+                  {instLabel(p.instrument)} <span className="font-bold">{p.dir === "BUY" ? "▲" : "▼"}</span> {p.ltp ?? p.entry}
+                </button>
+              ))}
+            </div>
+          )}
           <span className="flex items-center gap-1.5">
             <span className={cn("h-2 w-2 rounded-full", connected ? "animate-pulse bg-bull" : m.status === "error" ? "bg-bear" : "bg-warn")} />
             {connected ? "CONNECTED" : m.status.toUpperCase()}
