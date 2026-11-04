@@ -224,6 +224,22 @@ function AdminPage() {
     const id = newInstId.trim().toUpperCase();
     if (!id) { toast.error("Enter instrument ID"); return; }
     const isMcx = newInstExch === "MCX";
+
+    // Commodity-aware presets based on underlying price scales
+    const isGold = id.startsWith("GOLD");
+    const isSilver = id.startsWith("SILVER");
+    const isNg = id.includes("NATURAL") || id.includes("NG");
+    const isCopper = id.includes("COPPER");
+
+    const lot = !isMcx ? 75 : isNg ? 1250 : isCopper ? 2500 : isSilver ? 5 : isGold ? 10 : 100;
+    const wallZone = !isMcx ? 40 : isNg ? 2.0 : isCopper ? 2.5 : isSilver ? 180 : isGold ? 120 : 20;
+    const slBuffer = !isMcx ? 5 : isNg ? 0.2 : isCopper ? 0.3 : isSilver ? 15 : isGold ? 10 : 2;
+    const minRisk = !isMcx ? 15 : isNg ? 0.8 : isCopper ? 1.0 : isSilver ? 40 : isGold ? 30 : 4;
+    const maxRisk = !isMcx ? 120 : isNg ? 4.5 : isCopper ? 6.0 : isSilver ? 350 : isGold ? 250 : 60;
+    const maxPainBand = !isMcx ? 25 : isNg ? 1.5 : isCopper ? 2.0 : isSilver ? 150 : isGold ? 100 : 10;
+    const retestBand = !isMcx ? 12 : isNg ? 0.4 : isCopper ? 0.6 : isSilver ? 35 : isGold ? 25 : 5;
+    const wallMapRange = !isMcx ? 600 : isNg ? 25 : isCopper ? 35 : isSilver ? 3000 : isGold ? 2500 : 350;
+
     const preset: Partial<InstrumentRow> = {
       id,
       label: newInstLabel.trim().toUpperCase() || id,
@@ -238,20 +254,20 @@ function AdminPage() {
       chain_underlying_seg: isMcx ? "MCX_COMM" : "IDX_I",
       spot_seg: isMcx ? null : "IDX_I",
       spot_id: isMcx ? null : 13,
-      wall_zone: isMcx ? 20 : 40,
-      sl_buffer: isMcx ? 2 : 5,
-      min_risk: isMcx ? 4 : 15,
-      max_risk: isMcx ? 60 : 120,
-      max_pain_band: isMcx ? 10 : 25,
-      wall_oi_band: isMcx ? 50 : 100,
-      overlap_band: isMcx ? 50 : 100,
-      retest_band: isMcx ? 5 : 12,
-      lot: isMcx ? 100 : 75,
-      wall_map_range: isMcx ? 350 : 600,
+      wall_zone: wallZone,
+      sl_buffer: slBuffer,
+      min_risk: minRisk,
+      max_risk: maxRisk,
+      max_pain_band: maxPainBand,
+      wall_oi_band: isMcx ? (isNg ? 5 : isCopper ? 5 : isSilver || isGold ? 250 : 50) : 100,
+      overlap_band: isMcx ? (isNg ? 5 : isCopper ? 5 : isSilver || isGold ? 250 : 50) : 100,
+      retest_band: retestBand,
+      lot,
+      wall_map_range: wallMapRange,
       session_open_min: isMcx ? 540 : 555,
       session_start: isMcx ? 540 : 555,
       session_end: isMcx ? 1415 : 935,
-      sim_base: isMcx ? 5920 : 24500,
+      sim_base: isMcx ? (isNg ? 220 : isCopper ? 850 : isSilver ? 92000 : isGold ? 138000 : 5920) : 24500,
       sim_scale: isMcx ? 1 : 3,
       hours: isMcx ? "9:00 AM – 11:30 PM IST" : "9:15 AM – 3:30 PM IST",
     };
@@ -265,6 +281,7 @@ function AdminPage() {
       toast.error(e instanceof Error ? e.message : "Failed to add instrument");
     }
   };
+
 
   const handleTestDhan = async () => {
     setBusy("test-dhan");
