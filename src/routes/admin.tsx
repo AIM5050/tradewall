@@ -506,6 +506,85 @@ function AdminPage() {
               </form>
             </div>
           </Panel>
+          {/* 2B. Read-Only Instrument Calibration Matrix */}
+          <Panel title="Active Instrument Calibration Matrix (Engine Parameters)">
+            <div className="space-y-2 p-1">
+              <p className="text-xs text-muted-foreground">
+                Read-only baseline thresholds loaded from database for each active commodity and index. The engine references these parameters when calculating wall proximity, structural stop loss, and trade validation.
+              </p>
+
+              <div className="rounded-md border border-border overflow-x-auto bg-card">
+                <Table className="font-mono text-xs">
+                  <TableHeader>
+                    <TableRow className="border-border hover:bg-transparent">
+                      <TableHead className="w-[120px] font-bold text-foreground">Instrument</TableHead>
+                      <TableHead className="font-bold text-foreground">Exch / Lot</TableHead>
+                      <TableHead className="font-bold text-foreground" title="Proximity to call/put wall to qualify as 'At Wall'">Wall Zone</TableHead>
+                      <TableHead className="font-bold text-foreground" title="Tolerance to confirm retest bounce/rejection">Retest Band</TableHead>
+                      <TableHead className="font-bold text-foreground" title="Structural buffer added beyond the pivot for SL">SL Buffer</TableHead>
+                      <TableHead className="font-bold text-foreground" title="Hard risk boundaries in points">Min / Max Risk</TableHead>
+                      <TableHead className="font-bold text-foreground" title="Neutral dead-zone around Max Pain">Max Pain Band</TableHead>
+                      <TableHead className="font-bold text-foreground" title="Threshold where Call Wall and Put Wall compress">Overlap Band</TableHead>
+                      <TableHead className="font-bold text-foreground">Session Window</TableHead>
+                      <TableHead className="font-bold text-foreground">Status</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {instruments.length === 0 ? (
+                      <TableRow>
+                        <TableCell colSpan={10} className="text-center py-4 text-muted-foreground">
+                          No instruments configured.
+                        </TableCell>
+                      </TableRow>
+                    ) : (
+                      instruments.map((inst) => (
+                        <TableRow key={inst.id} className="border-border hover:bg-accent/40">
+                          <TableCell className="font-bold">
+                            <div>{inst.label}</div>
+                            <div className="text-[10px] text-muted-foreground">{inst.id}</div>
+                          </TableCell>
+                          <TableCell>
+                            <span className="rounded bg-accent/60 px-1 py-0.5 text-[10px]">{inst.exchange}</span>
+                            <span className="ml-1 text-muted-foreground">×{inst.lot}</span>
+                          </TableCell>
+                          <TableCell className="text-bull font-semibold">
+                            ±{inst.wall_zone ?? 20} pts
+                          </TableCell>
+                          <TableCell>
+                            {inst.retest_band ?? 5} pts
+                          </TableCell>
+                          <TableCell>
+                            {inst.sl_buffer ?? 2} pts
+                          </TableCell>
+                          <TableCell className="text-foreground">
+                            <span className="text-muted-foreground">{inst.min_risk ?? 4}</span>
+                            {" – "}
+                            <span className="font-semibold text-bear">{inst.max_risk ?? 60} pts</span>
+                          </TableCell>
+                          <TableCell>
+                            ±{inst.max_pain_band ?? 10} pts
+                          </TableCell>
+                          <TableCell>
+                            {inst.overlap_band ?? 50} pts
+                          </TableCell>
+                          <TableCell className="text-[11px] text-muted-foreground whitespace-nowrap">
+                            {inst.hours || `${Math.floor((inst.session_start ?? 540) / 60)}:${String((inst.session_start ?? 540) % 60).padStart(2, "0")} – ${Math.floor((inst.session_end ?? 1415) / 60)}:${String((inst.session_end ?? 1415) % 60).padStart(2, "0")}`}
+                          </TableCell>
+                          <TableCell>
+                            <span className={`inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                              inst.enabled ? "bg-bull/15 text-bull border border-bull/30" : "bg-muted text-muted-foreground"
+                            }`}>
+                              {inst.enabled ? "ACTIVE" : "PAUSED"}
+                            </span>
+                          </TableCell>
+                        </TableRow>
+                      ))
+                    )}
+                  </TableBody>
+                </Table>
+              </div>
+            </div>
+          </Panel>
 
           {/* 3. Engine Calibration Switches */}
           <Panel title="3. Engine Calibration Controls (Rule Toggles)">
