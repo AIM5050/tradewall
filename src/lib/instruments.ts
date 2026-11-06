@@ -43,6 +43,8 @@ export type InstrumentProfile = {
   simBase: number;
   simScale: number;
   hours: string;
+  /** Peak equality tolerance percentage for Double Top/Bottom and H&S patterns (e.g. 0.0010 = 0.10%) */
+  patternTol?: number;
 };
 
 export const INSTRUMENTS: Record<InstrumentId, InstrumentProfile> = {
@@ -52,6 +54,7 @@ export const INSTRUMENTS: Record<InstrumentId, InstrumentProfile> = {
     chainUnderlying: { scrip: "FUT", seg: "MCX_COMM" },
     wallZone: 20, slBuffer: 2, minRisk: 4, maxRisk: 60, maxPainBand: 10, wallOiBand: 50, overlapBand: 50, retestBand: 5,
     lot: 100, wallMapRange: 350, sessionOpenMin: 540, atrPeriod: 14, maxCandleAtrMult: 2, overextendPts: 20, minAaaRr: 1.8, htfClearanceR: 1.5, trapBand: 10, minAaaRvol: 1.5, spotLtp: null, sessionStart: 540, sessionEnd: 1415, primeWindows: [[540, 780], [1170, 1415]], simBase: 5920, simScale: 1, hours: "9:00 AM – 11:30 PM IST",
+    patternTol: 0.0010, // 0.10% (~8.5 pts on 8,500)
   },
   NIFTY: {
     id: "NIFTY", label: "NIFTY", exchange: "NSE",
@@ -59,6 +62,7 @@ export const INSTRUMENTS: Record<InstrumentId, InstrumentProfile> = {
     chainUnderlying: { scrip: 13, seg: "IDX_I" },
     wallZone: 40, slBuffer: 5, minRisk: 15, maxRisk: 120, maxPainBand: 25, wallOiBand: 100, overlapBand: 100, retestBand: 12,
     lot: 75, wallMapRange: 600, sessionOpenMin: 555, atrPeriod: 14, maxCandleAtrMult: 2, overextendPts: 30, minAaaRr: 1.8, htfClearanceR: 1.5, trapBand: 15, minAaaRvol: 1.5, spotLtp: { seg: "IDX_I", id: 13 }, sessionStart: 555, sessionEnd: 935, primeWindows: [[555, 690], [795, 935]], simBase: 24500, simScale: 3, hours: "9:15 AM – 3:30 PM IST",
+    patternTol: 0.0010, // 0.10% (~25 pts on 24,700)
   },
 };
 
