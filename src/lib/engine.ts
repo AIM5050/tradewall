@@ -536,6 +536,7 @@ export function buildSignal(
 }
 
 // ---------------- Engine Evaluator ----------------
+export const STRUCTURE_RECENCY_BARS = 6;
 export function evaluate(
   closed: Candle[],
   chain: Strike[],
@@ -664,6 +665,23 @@ export function evaluate(
     if (blocking) { adj -= 5; bl.push(`Inside opposing 1h ${opp} FVG`); }
     return { adj, ev, bl };
   };
+
+  const stopAnchors = new Map<string, number>();
+  const dynamicStop = (dir: "BUY" | "SELL"): number | null => {
+    const f = loc.inside.find((x) => fvgSupportsDir(x, dir));
+    if (f) return dir === "BUY" ? f.low : f.high;
+    const impulse = closed.slice(-3);
+    if (!impulse.length) return null;
+    return dir === "BUY" ? Math.min(...impulse.map((c) => c.l)) : Math.max(...impulse.map((c) => c.h));
+  };
+
+  // Classical patterns (5m completed, 15m forming/confirmed) with Fibonacci confirmation.
+  const c15 = to15m(closed);
+  const patterns: ChartPattern[] = [
+    ...findChartPatterns(closed, ms.swings, "5m"),
+    ...findChartPatterns(c15, ms15.swings, "15m"),
+  ];
+  const patternLevels = new Map<string, { stopAnchor: number; t2: number }>();
 
    const addCandidate = (setupType: SetupType, dir: "BUY" | "SELL", score: number, evidence: string[], blockers: string[]) => {
     const htf = htfCtx(dir);
@@ -814,6 +832,26 @@ export function evaluate(
       [`Recent ${directionEvent.dir.toLowerCase()} 5m CHoCH/BOS`, `At a wall/FVG location: ${loc.label}`, "CVD proxy aligned with structure", ...(oiSupports(dir) ? [`Futures OI: ${futuresParticipation.toLowerCase().replaceAll("_", " ")}`] : [])], futuresOiChange == null ? ["Futures OI unavailable"] : []);
   }
 
+  // PATTERN_FIB_BREAKOUT: a 5m pattern whose fresh close broke its 61.8% retracement.
+  // SL = 38.2% level (or nearest structural pivot if that is tighter and still beyond entry); T2 = 200% extension.
+  for (const p of patterns.filter((x) => x.tf === "5m" && x.status === "CONFIRMED")) {
+    const dir = p.dir;
+    const htfPattern = patterns.find((x) => x.tf === "15m" && x.dir === dir);
+    let stop = p.fib.f382;
+    const pivot = [...ms.swings].reverse().find((s) => (dir === "BUY" ? s.kind === "L" && s.price < price : s.kind === "H" && s.price > price));
+    if (pivot && (dir === "BUY" ? pivot.price > stop : pivot.price < stop)) stop = pivot.price;
+    const riskPts = (dir === "BUY" ? price - stop : stop - price) + effectiveSlBuffer;
+    const blockers: string[] = [];
+    let base = 14 + 20 + 15;
+    if (riskPts <= 0 || riskPts > P.maxRisk) { blockers.push(`Disqualified: Fib stop risk ${Math.round(riskPts)} pts exceeds max ${P.maxRisk}`); base = 0; }
+    const cvdOk = dir === "BUY" ? cvdSlope > 0 : cvdSlope < 0;
+    const name = p.kind.replaceAll("_", " ").toLowerCase();
+    patternLevels.set(dir, { stopAnchor: stop, t2: p.fib.ext200 });
+    addCandidate("PATTERN_FIB_BREAKOUT", dir, base + (htfPattern ? 10 : 0) + (cvdOk ? 8 : 0) + (volumeExpansion ? 8 : 0) + (oiSupports(dir) ? 8 : 0) + advisory(dir) + wallDataBonus,
+      [`5m ${name} confirmed: close broke 61.8% Fib ${p.fib.f618}`, `Fib SL ${stop} · 200% target ${p.fib.ext200}`, ...(htfPattern ? [`15m ${htfPattern.kind.replaceAll("_", " ").toLowerCase()} ${htfPattern.status.toLowerCase()}`] : []), ...(cvdOk ? ["CVD proxy aligned"] : []), ...(volumeExpansion ? ["Volume expansion >= 1.25x average"] : [])],
+      [...blockers, ...(htfPattern ? [] : ["No matching 15m pattern yet"])]);
+  }
+
   candidates.sort((a, b) => b.score - a.score);
   const bestCandidate = candidates.find((candidate) => candidate.qualifies && candidate.score >= 70);
   let signal: Signal | null = null;
@@ -835,6 +873,9 @@ export function evaluate(
         contextAtEntry: anchors,
       },
       { slBuffer: effectiveSlBuffer, minRisk: P.minRisk, maxRisk: P.maxRisk },
+      bestCandidate.setupType === "PATTERN_FIB_BREAKOUT"
+        ? patternLevels.get(bestCandidate.dir) ?? {}
+        : { stopAnchor: stopAnchors.get(`${bestCandidate.setupType}:${bestCandidate.dir}`) },
     );
   }
   const regime = wallsOverlap ? "WALL_COMPRESSION" as const : bullBreakout ? "CALL_WALL_BREAKOUT" as const : bearBreakdown ? "PUT_WALL_BREAKDOWN" as const : ms.trend ? "TRENDING" as const : "RANGE" as const;
@@ -846,7 +887,7 @@ export function evaluate(
     hedging: futuresOiChange != null && (oiSupports("BUY") || oiSupports("SELL")),
     volume: volumeExpansion,
   };
-  return { price, analysis, bias, anchors, f15, f60, fvgs, loc, ms, trend15, trend60, entriesOpen: canEnter, trigger, cvd, cvdSlope, checks, signal, candidates, regime, volumeRatio, futuresOiChange, futuresParticipation, wallsOverlap, profile: P };
+  return { patterns, price, analysis, bias, anchors, f15, f60, fvgs, loc, ms, trend15, trend60, entriesOpen: canEnter, trigger, cvd, cvdSlope, checks, signal, candidates, regime, volumeRatio, futuresOiChange, futuresParticipation, wallsOverlap, profile: P };
 }
 export type Evaluation = ReturnType<typeof evaluate>;
 
