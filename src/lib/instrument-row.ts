@@ -55,6 +55,7 @@ export type InstrumentRow = {
   sim_base: number;
   sim_scale: number;
   hours: string;
+  pattern_tol?: number;
 };
 
 const n = (v: unknown, fb: number) => (typeof v === "number" && Number.isFinite(v) ? v : typeof v === "string" && v !== "" ? Number(v) : fb);
@@ -96,6 +97,7 @@ export function profileFromRow(r: InstrumentRow): InstrumentProfile {
     simBase: n(r.sim_base, 5920),
     simScale: n(r.sim_scale, 1),
     hours: r.hours || "",
+    patternTol: n(r.pattern_tol, 0.0012),
   };
 }
 
@@ -141,6 +143,7 @@ export const BUILTIN_ROWS: InstrumentRow[] = (Object.keys(INSTRUMENTS) as Instru
     sim_base: P.simBase,
     sim_scale: P.simScale,
     hours: P.hours,
+    pattern_tol: P.patternTol ?? 0.0010,
   };
 });
 
