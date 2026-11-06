@@ -2,6 +2,7 @@ import { M5, M15, type Candle, type Strike } from "./sim";
 import { type InstrumentProfile, DEFAULT_PROFILE } from "./instruments";
 import { entriesOpen, istMinutes } from "./session";
 import { type EngineFlags, DEFAULT_FLAGS } from "./instrument-row";
+import { findChartPatterns, type ChartPattern } from "./patterns";
 
 export const WALL_ZONE = 20;
 export const SL_BUFFER = 2;
@@ -475,7 +476,8 @@ export type SetupType =
   | "DEFENDED_CALL_WALL_REVERSAL"
   | "DEFENDED_PUT_WALL_REVERSAL"
   | "FVG_CONTINUATION"
-  | "STRUCTURE_CONTINUATION";
+  | "STRUCTURE_CONTINUATION"
+  | "PATTERN_FIB_BREAKOUT";
 
 export type SetupCandidate = {
   setupType: SetupType;
@@ -496,17 +498,19 @@ export function buildSignal(
   setup: string,
   metadata: Partial<Pick<Signal, "setupType" | "confidence" | "grade" | "evidence" | "instrument" | "contextAtEntry">> = {},
   limits: { slBuffer: number; minRisk: number; maxRisk: number } = { slBuffer: SL_BUFFER, minRisk: 4, maxRisk: 60 },
+  /** stopAnchor replaces the swing pivot (FVG/impulse/Fib stop); t2 overrides the T2 target. */
+  override: { stopAnchor?: number | undefined; t2?: number | undefined } = {},
 ): Signal | null {
   const bull = dir === "BUY";
   const recentSwing = [...swings].reverse().find((s) => (bull ? s.kind === "L" && s.price < entry : s.kind === "H" && s.price > entry));
-  const pivot = recentSwing ? recentSwing.price : bull ? entry - 15 : entry + 15;
+  const pivot = override.stopAnchor ?? (recentSwing ? recentSwing.price : bull ? entry - 15 : entry + 15);
   const rawRisk = bull ? entry - pivot + limits.slBuffer : pivot - entry + limits.slBuffer;
   const risk = Math.min(limits.maxRisk, Math.max(limits.minRisk, Math.round(rawRisk * 10) / 10));
   const sl = Math.round((bull ? entry - risk : entry + risk) * 10) / 10;
   const oppWall = bull ? a.callWall : a.putWall;
   const wallDist = Math.abs(oppWall - entry);
   const t1 = Math.round((bull ? entry + Math.max(risk * T1_RR, Math.min(risk * 2, wallDist > risk ? wallDist : risk * T1_RR)) : entry - Math.max(risk * T1_RR, Math.min(risk * 2, wallDist > risk ? wallDist : risk * T1_RR))) * 10) / 10;
-  const t2 = Math.round((bull ? Math.max(t1 + risk, a.maxPain > entry ? a.maxPain : entry + risk * 2.5) : Math.min(t1 - risk, a.maxPain < entry ? a.maxPain : entry - risk * 2.5)) * 10) / 10;
+  const t2 = override.t2 != null && (bull ? override.t2 > t1 : override.t2 < t1) ? Math.round(override.t2 * 10) / 10 : Math.round((bull ? Math.max(t1 + risk, a.maxPain > entry ? a.maxPain : entry + risk * 2.5) : Math.min(t1 - risk, a.maxPain < entry ? a.maxPain : entry - risk * 2.5)) * 10) / 10;
   const rrT1 = Math.round((Math.abs(t1 - entry) / risk) * 10) / 10;
   const rrT2 = Math.round((Math.abs(t2 - entry) / risk) * 10) / 10;
 
@@ -532,6 +536,7 @@ export function buildSignal(
 }
 
 // ---------------- Engine Evaluator ----------------
+export const STRUCTURE_RECENCY_BARS = 6;
 export function evaluate(
   closed: Candle[],
   chain: Strike[],
@@ -555,7 +560,8 @@ export function evaluate(
   // Strict intraday desk: no fresh entries in the last 50 minutes of the session.
   const canEnter = entriesOpen(P.id, now);
   const ms = marketStructure(closed);
-  const recentEvents = ms.events.filter((e) => e.i >= Math.max(0, closed.length - 3));
+  // Structure events stay valid for 6 closed bars (30 min) so slow FVG/wall retests still qualify.
+  const recentEvents = ms.events.filter((e) => e.i >= Math.max(0, closed.length - STRUCTURE_RECENCY_BARS));
   const trigger = recentEvents.at(-1) ?? null;
   const cvd = cvdSeries(closed);
   const cvdSlope = slope(cvd);
@@ -614,7 +620,8 @@ export function evaluate(
   };
 
    // 1. Wall proximity threshold: maximum points price is allowed to be past a wall
-  const maxWallDistance = Math.max(P.wallZone * 1.5, P.overextendPts || P.wallZone * 1.5);
+  // Allowed breakout extension now scales up to the instrument's max risk (anti-chase guard still applies).
+  const maxWallDistance = Math.max(P.wallZone * 1.5, P.overextendPts || P.wallZone * 1.5, P.maxRisk);
   const nearCall = Math.abs(last.c - analysis.callWall) <= P.wallZone;
   const nearPut = Math.abs(last.c - analysis.putWall) <= P.wallZone;
 
@@ -658,6 +665,23 @@ export function evaluate(
     if (blocking) { adj -= 5; bl.push(`Inside opposing 1h ${opp} FVG`); }
     return { adj, ev, bl };
   };
+
+  const stopAnchors = new Map<string, number>();
+  const dynamicStop = (dir: "BUY" | "SELL"): number | null => {
+    const f = loc.inside.find((x) => fvgSupportsDir(x, dir));
+    if (f) return dir === "BUY" ? f.low : f.high;
+    const impulse = closed.slice(-3);
+    if (!impulse.length) return null;
+    return dir === "BUY" ? Math.min(...impulse.map((c) => c.l)) : Math.max(...impulse.map((c) => c.h));
+  };
+
+  // Classical patterns (5m completed, 15m forming/confirmed) with Fibonacci confirmation.
+  const c15 = to15m(closed);
+  const patterns: ChartPattern[] = [
+    ...findChartPatterns(closed, ms.swings, "5m"),
+    ...findChartPatterns(c15, ms15.swings, "15m"),
+  ];
+  const patternLevels = new Map<string, { stopAnchor: number; t2: number }>();
 
    const addCandidate = (setupType: SetupType, dir: "BUY" | "SELL", score: number, evidence: string[], blockers: string[]) => {
     const htf = htfCtx(dir);
@@ -705,10 +729,16 @@ export function evaluate(
     }
 
     // 5. ANTI-CHASE PIVOT DISTANCE GUARD (Kills 250-point max stop loss traps)
+    // If the swing pivot is stale/far, fall back to a dynamic FVG-boundary / impulse-bar stop when it fits risk.
     const recentPivot = [...ms.swings].reverse().find((s) => (dir === "BUY" ? s.kind === "L" && s.price < price : s.kind === "H" && s.price > price));
-    if (recentPivot) {
+    if (setupType !== "PATTERN_FIB_BREAKOUT" && recentPivot) {
       const rawDistance = dir === "BUY" ? price - recentPivot.price : recentPivot.price - price;
-      if (rawDistance + P.slBuffer >= P.maxRisk * 0.85) {
+      const alt = dynamicStop(dir);
+      const altDistance = alt == null ? Infinity : dir === "BUY" ? price - alt : alt - price;
+      if (rawDistance + P.slBuffer >= P.maxRisk * 0.85 && altDistance > 0 && altDistance + P.slBuffer < P.maxRisk * 0.85) {
+        stopAnchors.set(`${setupType}:${dir}`, alt!);
+        extraEv.push(`Dynamic stop at FVG/impulse ${alt} (swing pivot ${Math.round(rawDistance)} pts away)`);
+      } else if (rawDistance + P.slBuffer >= P.maxRisk * 0.85) {
         disqualified = true;
         extraBl.push(`Disqualified: Entry overextended (${Math.round(rawDistance)} pts from swing pivot) — await pullback`);
       }
@@ -722,7 +752,7 @@ export function evaluate(
     if (isExpiryWindow()) { adjusted += 5; extraEv.push("0DTE expiry gamma squeeze active"); }
 
     const finalScore = Math.max(0, Math.min(99, adjusted));
-    const qualifies = !disqualified && finalScore >= 70 && hasRecentStructure(dir);
+    const qualifies = !disqualified && finalScore >= 70 && (hasRecentStructure(dir) || setupType === "PATTERN_FIB_BREAKOUT");
     const grade: "AAA" | "A+" | "B" | "WATCH" =
       finalScore >= 82 && volumeExpansion && (futuresParticipation === "LONG_BUILDUP" || futuresParticipation === "SHORT_COVERING" || futuresParticipation === "SHORT_BUILDUP" || futuresParticipation === "LONG_UNWINDING")
         ? "AAA"
@@ -802,6 +832,26 @@ export function evaluate(
       [`Recent ${directionEvent.dir.toLowerCase()} 5m CHoCH/BOS`, `At a wall/FVG location: ${loc.label}`, "CVD proxy aligned with structure", ...(oiSupports(dir) ? [`Futures OI: ${futuresParticipation.toLowerCase().replaceAll("_", " ")}`] : [])], futuresOiChange == null ? ["Futures OI unavailable"] : []);
   }
 
+  // PATTERN_FIB_BREAKOUT: a 5m pattern whose fresh close broke its 61.8% retracement.
+  // SL = 38.2% level (or nearest structural pivot if that is tighter and still beyond entry); T2 = 200% extension.
+  for (const p of patterns.filter((x) => x.tf === "5m" && x.status === "CONFIRMED")) {
+    const dir = p.dir;
+    const htfPattern = patterns.find((x) => x.tf === "15m" && x.dir === dir);
+    let stop = p.fib.f382;
+    const pivot = [...ms.swings].reverse().find((s) => (dir === "BUY" ? s.kind === "L" && s.price < price : s.kind === "H" && s.price > price));
+    if (pivot && (dir === "BUY" ? pivot.price > stop : pivot.price < stop)) stop = pivot.price;
+    const riskPts = (dir === "BUY" ? price - stop : stop - price) + effectiveSlBuffer;
+    const blockers: string[] = [];
+    let base = 14 + 20 + 15;
+    if (riskPts <= 0 || riskPts > P.maxRisk) { blockers.push(`Disqualified: Fib stop risk ${Math.round(riskPts)} pts exceeds max ${P.maxRisk}`); base = 0; }
+    const cvdOk = dir === "BUY" ? cvdSlope > 0 : cvdSlope < 0;
+    const name = p.kind.replaceAll("_", " ").toLowerCase();
+    patternLevels.set(dir, { stopAnchor: stop, t2: p.fib.ext200 });
+    addCandidate("PATTERN_FIB_BREAKOUT", dir, base + (htfPattern ? 10 : 0) + (cvdOk ? 8 : 0) + (volumeExpansion ? 8 : 0) + (oiSupports(dir) ? 8 : 0) + advisory(dir) + wallDataBonus,
+      [`5m ${name} confirmed: close broke 61.8% Fib ${p.fib.f618}`, `Fib SL ${stop} · 200% target ${p.fib.ext200}`, ...(htfPattern ? [`15m ${htfPattern.kind.replaceAll("_", " ").toLowerCase()} ${htfPattern.status.toLowerCase()}`] : []), ...(cvdOk ? ["CVD proxy aligned"] : []), ...(volumeExpansion ? ["Volume expansion >= 1.25x average"] : [])],
+      [...blockers, ...(htfPattern ? [] : ["No matching 15m pattern yet"])]);
+  }
+
   candidates.sort((a, b) => b.score - a.score);
   const bestCandidate = candidates.find((candidate) => candidate.qualifies && candidate.score >= 70);
   let signal: Signal | null = null;
@@ -823,6 +873,9 @@ export function evaluate(
         contextAtEntry: anchors,
       },
       { slBuffer: effectiveSlBuffer, minRisk: P.minRisk, maxRisk: P.maxRisk },
+      bestCandidate.setupType === "PATTERN_FIB_BREAKOUT"
+        ? patternLevels.get(bestCandidate.dir) ?? {}
+        : { stopAnchor: stopAnchors.get(`${bestCandidate.setupType}:${bestCandidate.dir}`) },
     );
   }
   const regime = wallsOverlap ? "WALL_COMPRESSION" as const : bullBreakout ? "CALL_WALL_BREAKOUT" as const : bearBreakdown ? "PUT_WALL_BREAKDOWN" as const : ms.trend ? "TRENDING" as const : "RANGE" as const;
@@ -834,7 +887,7 @@ export function evaluate(
     hedging: futuresOiChange != null && (oiSupports("BUY") || oiSupports("SELL")),
     volume: volumeExpansion,
   };
-  return { price, analysis, bias, anchors, f15, f60, fvgs, loc, ms, trend15, trend60, entriesOpen: canEnter, trigger, cvd, cvdSlope, checks, signal, candidates, regime, volumeRatio, futuresOiChange, futuresParticipation, wallsOverlap, profile: P };
+  return { patterns, price, analysis, bias, anchors, f15, f60, fvgs, loc, ms, trend15, trend60, entriesOpen: canEnter, trigger, cvd, cvdSlope, checks, signal, candidates, regime, volumeRatio, futuresOiChange, futuresParticipation, wallsOverlap, profile: P };
 }
 export type Evaluation = ReturnType<typeof evaluate>;
 
