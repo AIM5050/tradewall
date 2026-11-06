@@ -14,3 +14,4 @@
 - Demo mode uses the deterministic simulator in src/lib/sim.ts — app works without a token.
 - Trade journal persists in browser localStorage — no backend enabled yet.
 - Instrument-specific thresholds (wall zone, SL buffer, risk limits, Dhan segments) live in src/lib/instruments.ts and are passed into the engine — one engine serves Crude and Nifty.
+- Chart-pattern and Fibonacci detection lives in pure functions in src/lib/patterns.ts (tested in src/test/patterns.test.ts) and feeds the engine as the PATTERN_FIB_BREAKOUT setup — keeps pattern rules testable.
