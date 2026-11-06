@@ -499,7 +499,7 @@ export function buildSignal(
   metadata: Partial<Pick<Signal, "setupType" | "confidence" | "grade" | "evidence" | "instrument" | "contextAtEntry">> = {},
   limits: { slBuffer: number; minRisk: number; maxRisk: number } = { slBuffer: SL_BUFFER, minRisk: 4, maxRisk: 60 },
   /** stopAnchor replaces the swing pivot (FVG/impulse/Fib stop); t2 overrides the T2 target. */
-  override: { stopAnchor?: number; t2?: number } = {},
+  override: { stopAnchor?: number | undefined; t2?: number | undefined } = {},
 ): Signal | null {
   const bull = dir === "BUY";
   const recentSwing = [...swings].reverse().find((s) => (bull ? s.kind === "L" && s.price < entry : s.kind === "H" && s.price > entry));
