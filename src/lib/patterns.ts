@@ -16,7 +16,7 @@ export type ChartPattern = {
   t: number;
 };
 
-const TOL = 0.0035; // peaks/troughs within 0.35% count as equal
+export const DEFAULT_PATTERN_TOL = 0.0012; // fallback 0.12% peak equality tolerance
 
 /** Fib grid measured from the pattern apex toward the neckline (100%). 200% = extension target. */
 export function fibGrid(apex: number, neckline: number): FibGrid {
@@ -32,11 +32,16 @@ function statusFor(dir: "BUY" | "SELL", f618: number, candles: Candle[], fromIdx
   return crossIdx === after.length - 1 ? "CONFIRMED" : "SPENT";
 }
 
-export function findChartPatterns(candles: Candle[], swings: Swing[], tf: "5m" | "15m"): ChartPattern[] {
+export function findChartPatterns(
+  candles: Candle[],
+  swings: Swing[],
+  tf: "5m" | "15m",
+  tolerance: number = DEFAULT_PATTERN_TOL
+): ChartPattern[] {
   const out: ChartPattern[] = [];
   const last = candles.at(-1);
   if (!last || swings.length < 3) return out;
-  const eq = (a: number, b: number) => Math.abs(a - b) / Math.max(a, b) <= TOL;
+  const eq = (a: number, b: number) => Math.abs(a - b) / Math.max(a, b) <= tolerance;
   const highs = swings.filter((s) => s.kind === "H");
   const lows = swings.filter((s) => s.kind === "L");
   const between = (arr: Swing[], a: Swing, b: Swing) => arr.filter((s) => s.i > a.i && s.i < b.i);
@@ -64,7 +69,7 @@ export function findChartPatterns(candles: Candle[], swings: Swing[], tf: "5m" |
   }
   // Head & shoulders: three highs, middle highest, shoulders roughly equal (2x tolerance).
   const [ls, hd, rs] = highs.slice(-3);
-  if (ls && hd && rs && hd.price > ls.price && hd.price > rs.price && Math.abs(ls.price - rs.price) / hd.price <= TOL * 2) {
+  if (ls && hd && rs && hd.price > ls.price && hd.price > rs.price && Math.abs(ls.price - rs.price) / hd.price <= tolerance * 2) {
     const mid = between(lows, ls, rs);
     if (mid.length) {
       const neck = Math.min(...mid.map((s) => s.price));
@@ -73,7 +78,7 @@ export function findChartPatterns(candles: Candle[], swings: Swing[], tf: "5m" |
     }
   }
   const [ils, ihd, irs] = lows.slice(-3);
-  if (ils && ihd && irs && ihd.price < ils.price && ihd.price < irs.price && Math.abs(ils.price - irs.price) / ils.price <= TOL * 2) {
+  if (ils && ihd && irs && ihd.price < ils.price && ihd.price < irs.price && Math.abs(ils.price - irs.price) / ils.price <= tolerance * 2) {
     const mid = between(highs, ils, irs);
     if (mid.length) {
       const neck = Math.max(...mid.map((s) => s.price));
