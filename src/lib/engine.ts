@@ -2,6 +2,7 @@ import { M5, M15, type Candle, type Strike } from "./sim";
 import { type InstrumentProfile, DEFAULT_PROFILE } from "./instruments";
 import { entriesOpen, istMinutes } from "./session";
 import { type EngineFlags, DEFAULT_FLAGS } from "./instrument-row";
+import { findChartPatterns, type ChartPattern } from "./patterns";
 
 export const WALL_ZONE = 20;
 export const SL_BUFFER = 2;
@@ -475,7 +476,8 @@ export type SetupType =
   | "DEFENDED_CALL_WALL_REVERSAL"
   | "DEFENDED_PUT_WALL_REVERSAL"
   | "FVG_CONTINUATION"
-  | "STRUCTURE_CONTINUATION";
+  | "STRUCTURE_CONTINUATION"
+  | "PATTERN_FIB_BREAKOUT";
 
 export type SetupCandidate = {
   setupType: SetupType;
@@ -496,17 +498,19 @@ export function buildSignal(
   setup: string,
   metadata: Partial<Pick<Signal, "setupType" | "confidence" | "grade" | "evidence" | "instrument" | "contextAtEntry">> = {},
   limits: { slBuffer: number; minRisk: number; maxRisk: number } = { slBuffer: SL_BUFFER, minRisk: 4, maxRisk: 60 },
+  /** stopAnchor replaces the swing pivot (FVG/impulse/Fib stop); t2 overrides the T2 target. */
+  override: { stopAnchor?: number; t2?: number } = {},
 ): Signal | null {
   const bull = dir === "BUY";
   const recentSwing = [...swings].reverse().find((s) => (bull ? s.kind === "L" && s.price < entry : s.kind === "H" && s.price > entry));
-  const pivot = recentSwing ? recentSwing.price : bull ? entry - 15 : entry + 15;
+  const pivot = override.stopAnchor ?? (recentSwing ? recentSwing.price : bull ? entry - 15 : entry + 15);
   const rawRisk = bull ? entry - pivot + limits.slBuffer : pivot - entry + limits.slBuffer;
   const risk = Math.min(limits.maxRisk, Math.max(limits.minRisk, Math.round(rawRisk * 10) / 10));
   const sl = Math.round((bull ? entry - risk : entry + risk) * 10) / 10;
   const oppWall = bull ? a.callWall : a.putWall;
   const wallDist = Math.abs(oppWall - entry);
   const t1 = Math.round((bull ? entry + Math.max(risk * T1_RR, Math.min(risk * 2, wallDist > risk ? wallDist : risk * T1_RR)) : entry - Math.max(risk * T1_RR, Math.min(risk * 2, wallDist > risk ? wallDist : risk * T1_RR))) * 10) / 10;
-  const t2 = Math.round((bull ? Math.max(t1 + risk, a.maxPain > entry ? a.maxPain : entry + risk * 2.5) : Math.min(t1 - risk, a.maxPain < entry ? a.maxPain : entry - risk * 2.5)) * 10) / 10;
+  const t2 = override.t2 != null && (bull ? override.t2 > t1 : override.t2 < t1) ? Math.round(override.t2 * 10) / 10 : Math.round((bull ? Math.max(t1 + risk, a.maxPain > entry ? a.maxPain : entry + risk * 2.5) : Math.min(t1 - risk, a.maxPain < entry ? a.maxPain : entry - risk * 2.5)) * 10) / 10;
   const rrT1 = Math.round((Math.abs(t1 - entry) / risk) * 10) / 10;
   const rrT2 = Math.round((Math.abs(t2 - entry) / risk) * 10) / 10;
 
@@ -555,7 +559,8 @@ export function evaluate(
   // Strict intraday desk: no fresh entries in the last 50 minutes of the session.
   const canEnter = entriesOpen(P.id, now);
   const ms = marketStructure(closed);
-  const recentEvents = ms.events.filter((e) => e.i >= Math.max(0, closed.length - 3));
+  // Structure events stay valid for 6 closed bars (30 min) so slow FVG/wall retests still qualify.
+  const recentEvents = ms.events.filter((e) => e.i >= Math.max(0, closed.length - STRUCTURE_RECENCY_BARS));
   const trigger = recentEvents.at(-1) ?? null;
   const cvd = cvdSeries(closed);
   const cvdSlope = slope(cvd);
@@ -614,7 +619,8 @@ export function evaluate(
   };
 
    // 1. Wall proximity threshold: maximum points price is allowed to be past a wall
-  const maxWallDistance = Math.max(P.wallZone * 1.5, P.overextendPts || P.wallZone * 1.5);
+  // Allowed breakout extension now scales up to the instrument's max risk (anti-chase guard still applies).
+  const maxWallDistance = Math.max(P.wallZone * 1.5, P.overextendPts || P.wallZone * 1.5, P.maxRisk);
   const nearCall = Math.abs(last.c - analysis.callWall) <= P.wallZone;
   const nearPut = Math.abs(last.c - analysis.putWall) <= P.wallZone;
 
@@ -705,10 +711,16 @@ export function evaluate(
     }
 
     // 5. ANTI-CHASE PIVOT DISTANCE GUARD (Kills 250-point max stop loss traps)
+    // If the swing pivot is stale/far, fall back to a dynamic FVG-boundary / impulse-bar stop when it fits risk.
     const recentPivot = [...ms.swings].reverse().find((s) => (dir === "BUY" ? s.kind === "L" && s.price < price : s.kind === "H" && s.price > price));
-    if (recentPivot) {
+    if (setupType !== "PATTERN_FIB_BREAKOUT" && recentPivot) {
       const rawDistance = dir === "BUY" ? price - recentPivot.price : recentPivot.price - price;
-      if (rawDistance + P.slBuffer >= P.maxRisk * 0.85) {
+      const alt = dynamicStop(dir);
+      const altDistance = alt == null ? Infinity : dir === "BUY" ? price - alt : alt - price;
+      if (rawDistance + P.slBuffer >= P.maxRisk * 0.85 && altDistance > 0 && altDistance + P.slBuffer < P.maxRisk * 0.85) {
+        stopAnchors.set(`${setupType}:${dir}`, alt!);
+        extraEv.push(`Dynamic stop at FVG/impulse ${alt} (swing pivot ${Math.round(rawDistance)} pts away)`);
+      } else if (rawDistance + P.slBuffer >= P.maxRisk * 0.85) {
         disqualified = true;
         extraBl.push(`Disqualified: Entry overextended (${Math.round(rawDistance)} pts from swing pivot) — await pullback`);
       }
@@ -722,7 +734,7 @@ export function evaluate(
     if (isExpiryWindow()) { adjusted += 5; extraEv.push("0DTE expiry gamma squeeze active"); }
 
     const finalScore = Math.max(0, Math.min(99, adjusted));
-    const qualifies = !disqualified && finalScore >= 70 && hasRecentStructure(dir);
+    const qualifies = !disqualified && finalScore >= 70 && (hasRecentStructure(dir) || setupType === "PATTERN_FIB_BREAKOUT");
     const grade: "AAA" | "A+" | "B" | "WATCH" =
       finalScore >= 82 && volumeExpansion && (futuresParticipation === "LONG_BUILDUP" || futuresParticipation === "SHORT_COVERING" || futuresParticipation === "SHORT_BUILDUP" || futuresParticipation === "LONG_UNWINDING")
         ? "AAA"
