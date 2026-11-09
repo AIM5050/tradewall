@@ -1,0 +1,30 @@
+name: Market Sync Desk
+
+on:
+  schedule:
+    # Runs every 5 minutes from 05:30 UTC to 17:00 UTC, Monday through Friday
+    # 05:30 UTC = 11:00 AM IST
+    # 17:00 UTC = 10:30 PM IST
+    - cron: '*/5 5-17 * * 1-5'
+  workflow_dispatch: # Allows manual trigger from GitHub UI for testing
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Trigger TradeWall Desk Sync
+        run: |
+          # Calculate current UTC hour and minute
+          HOUR=$(date -u +%H)
+          MIN=$(date -u +%M)
+          TOTAL_MIN=$(( 10#$HOUR * 60 + 10#$MIN ))
+
+          # Only run between 05:30 UTC (330 min) and 17:00 UTC (1020 min)
+          if [ $TOTAL_MIN -ge 330 ] && [ $TOTAL_MIN -le 1020 ]; then
+            echo "Inside trading window ($HOUR:$MIN UTC / $((TOTAL_MIN + 330)) min IST). Pinging desk sync..."
+            curl -s -X POST \
+              -H "Authorization: Bearer ${{ secrets.ADMIN_PIN }}" \
+              https://tradewall.lovable.app/api/public/jobs/desk-sync
+          else
+            echo "Outside trading window ($HOUR:$MIN UTC). Skipping sync."
+          fi
