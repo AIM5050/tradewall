@@ -3,6 +3,8 @@ import { type InstrumentProfile, DEFAULT_PROFILE } from "./instruments";
 import { entriesOpen, istMinutes } from "./session";
 import { type EngineFlags, DEFAULT_FLAGS } from "./instrument-row";
 import { findChartPatterns, type ChartPattern } from "./patterns";
+import { computeVolumeProfile } from "./volume-profile";
+
 
 export const WALL_ZONE = 20;
 export const SL_BUFFER = 2;
@@ -102,6 +104,9 @@ export type SessionAnchors = {
   dayHigh: number | null;
   dayLow: number | null;
   pdRange: number | null;
+  poc: number | null;
+  vah: number | null;
+  val: number | null;
 };
 
 export function istDay(tMs: number): string {
@@ -156,6 +161,25 @@ export function computeAnchors(closed: Candle[], sessionOpenMin = 540, nowMs = D
   const vwap = cumV > 0 ? Math.round((cumPv / cumV) * 10) / 10 : null;
 
   return { pdh, pdl, pdc, priorDay: priorDayKey, sessionOpen, ibHigh, ibLow, vwap, dayHigh, dayLow, pdRange };
+
+  const vp = computeVolumeProfile(todayCandles, 1);
+
+  return {
+    pdh,
+    pdl,
+    pdc,
+    priorDay: priorDayKey,
+    sessionOpen,
+    ibHigh,
+    ibLow,
+    vwap,
+    dayHigh,
+    dayLow,
+    pdRange,
+    poc: vp?.poc ?? null,
+    vah: vp?.vah ?? null,
+    val: vp?.val ?? null,
+  };
 }
 
 export type TradeContext = SessionAnchors & {
@@ -176,6 +200,10 @@ export function anchorEvidence(dir: "BUY" | "SELL", a: SessionAnchors, price: nu
   if (a.pdh != null && a.pdl != null) {
     if (dir === "BUY" && price > a.pdh) ev.push(`Holding above Previous Day High (${a.pdh})`);
     if (dir === "SELL" && price < a.pdl) ev.push(`Trading below Previous Day Low (${a.pdl})`);
+  }
+    if (a.poc != null) {
+    if (dir === "BUY" && price > a.poc) ev.push(`Trading above Session POC (${a.poc})`);
+    if (dir === "SELL" && price < a.poc) ev.push(`Trading below Session POC (${a.poc})`);
   }
   if (a.vwap != null) {
     if (dir === "BUY" && price >= a.vwap) ev.push(`Above Intraday VWAP (${a.vwap})`);
@@ -742,6 +770,29 @@ export function evaluate(
         disqualified = true;
         extraBl.push(`Disqualified: Entry overextended (${Math.round(rawDistance)} pts from swing pivot) — await pullback`);
       }
+
+          // 6. AUCTION MARKET & ROTATION BOUNDARY GUARD ("Don't Sell the Floor / Buy the Ceiling")
+    // In rotational balance, disqualify continuation entries within 15% of the session floor/ceiling
+    // unless backed by high breakout volume (>= 1.75x) or a true Wall Breakdown archetype.
+    if (anchors.dayHigh != null && anchors.dayLow != null) {
+      const sessionRange = anchors.dayHigh - anchors.dayLow;
+      const floorThreshold = anchors.dayLow + Math.max(P.wallZone, sessionRange * 0.15);
+      const ceilingThreshold = anchors.dayHigh - Math.max(P.wallZone, sessionRange * 0.15);
+
+      if (dir === "SELL" && price <= floorThreshold && setupType !== "PUT_WALL_BREAKDOWN" && volumeRatio < 1.75) {
+        disqualified = true;
+        extraBl.push(
+          `Disqualified: Selling into session floor / VAL exhaustion (${Math.round(price - anchors.dayLow)} pts from Day Low ${anchors.dayLow}) — await breakout volume expansion (>=1.75x)`
+        );
+      }
+      if (dir === "BUY" && price >= ceilingThreshold && setupType !== "CALL_WALL_SQUEEZE_BREAKOUT" && volumeRatio < 1.75) {
+        disqualified = true;
+        extraBl.push(
+          `Disqualified: Buying into session ceiling / VAH exhaustion (${Math.round(anchors.dayHigh - price)} pts from Day High ${anchors.dayHigh}) — await breakout volume expansion (>=1.75x)`
+        );
+      }
+    }
+
     }
 
     if (flags.sessionWindows) {
