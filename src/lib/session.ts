@@ -1,9 +1,10 @@
 import type { InstrumentId, InstrumentProfile } from "./instruments";
 
 /** Trading windows in IST minutes-from-midnight, Mon–Fri. End includes a 5-min grace to catch the final candle close. */
+// Replace lines 4-7 of src/lib/session.ts with:
 export const SESSIONS: Record<InstrumentId, { start: number; end: number }> = {
-  CRUDEOIL: { start: 9 * 60, end: 23 * 60 + 35 },
-  NIFTY: { start: 9 * 60 + 15, end: 15 * 60 + 35 },
+  CRUDEOIL: { start: 11 * 60, end: 22 * 60 + 30 }, // 11:00 AM – 10:30 PM IST (11.5 hrs)
+  NIFTY: { start: 10 * 60, end: 15 * 60 + 15 },    // 10:00 AM – 03:15 PM IST (5.25 hrs)
 };
 
 export type SessionWindow =
