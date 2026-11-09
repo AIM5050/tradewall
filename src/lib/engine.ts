@@ -3,6 +3,7 @@ import { type InstrumentProfile, DEFAULT_PROFILE } from "./instruments";
 import { entriesOpen, istMinutes } from "./session";
 import { type EngineFlags, DEFAULT_FLAGS } from "./instrument-row";
 import { findChartPatterns, type ChartPattern } from "./patterns";
+import { computeVolumeProfile } from "./volume-profile";
 
 export const WALL_ZONE = 20;
 export const SL_BUFFER = 2;
@@ -102,6 +103,9 @@ export type SessionAnchors = {
   dayHigh: number | null;
   dayLow: number | null;
   pdRange: number | null;
+  poc: number | null;
+  vah: number | null;
+  val: number | null;
 };
 
 export function istDay(tMs: number): string {
@@ -111,7 +115,7 @@ export function istDay(tMs: number): string {
 
 export function computeAnchors(closed: Candle[], sessionOpenMin = 540, nowMs = Date.now()): SessionAnchors {
   if (!closed.length) {
-    return { pdh: null, pdl: null, pdc: null, priorDay: null, sessionOpen: null, ibHigh: null, ibLow: null, vwap: null, dayHigh: null, dayLow: null, pdRange: null };
+    return { pdh: null, pdl: null, pdc: null, priorDay: null, sessionOpen: null, ibHigh: null, ibLow: null, vwap: null, dayHigh: null, dayLow: null, pdRange: null, poc: null, vah: null, val: null };
   }
   const todayKey = istDay(nowMs);
   const byDay = new Map<string, Candle[]>();
@@ -155,7 +159,9 @@ export function computeAnchors(closed: Candle[], sessionOpenMin = 540, nowMs = D
   }
   const vwap = cumV > 0 ? Math.round((cumPv / cumV) * 10) / 10 : null;
 
-  return { pdh, pdl, pdc, priorDay: priorDayKey, sessionOpen, ibHigh, ibLow, vwap, dayHigh, dayLow, pdRange };
+  const tick = sessionOpen != null && sessionOpen > 5000 ? Math.max(1, Math.round(sessionOpen / 2000)) : 0.1;
+  const vp = todayCandles.length >= 3 ? computeVolumeProfile(todayCandles, tick) : null;
+  return { pdh, pdl, pdc, priorDay: priorDayKey, sessionOpen, ibHigh, ibLow, vwap, dayHigh, dayLow, pdRange, poc: vp?.poc ?? null, vah: vp?.vah ?? null, val: vp?.val ?? null };
 }
 
 export type TradeContext = SessionAnchors & {
@@ -678,8 +684,8 @@ export function evaluate(
   // Classical patterns (5m completed, 15m forming/confirmed) with Fibonacci confirmation.
   const c15 = to15m(closed);
   const patterns: ChartPattern[] = [
-    ...findChartPatterns(closed, ms.swings, "5m"),
-    ...findChartPatterns(c15, ms15.swings, "15m"),
+    ...findChartPatterns(closed, ms.swings, "5m", P.patternTol),
+    ...findChartPatterns(c15, ms15.swings, "15m", P.patternTol),
   ];
   const patternLevels = new Map<string, { stopAnchor: number; t2: number }>();
 
@@ -742,6 +748,24 @@ export function evaluate(
         disqualified = true;
         extraBl.push(`Disqualified: Entry overextended (${Math.round(rawDistance)} pts from swing pivot) — await pullback`);
       }
+    }
+
+    // 6. ROTATION-BOUNDARY GUARD (value area / session extreme)
+    // Don't sell below VAL near the session low, or buy above VAH near the session high, without strong volume.
+    if (setupType !== "DEFENDED_CALL_WALL_REVERSAL" && setupType !== "DEFENDED_PUT_WALL_REVERSAL" && volumeRatio < 1.75) {
+      const nearLow = anchors.dayLow != null && price - anchors.dayLow <= P.maxRisk * 0.5;
+      const nearHigh = anchors.dayHigh != null && anchors.dayHigh - price <= P.maxRisk * 0.5;
+      if (dir === "SELL" && anchors.val != null && price <= anchors.val && nearLow) {
+        disqualified = true;
+        extraBl.push(`Disqualified: Selling at rotation floor (below VAL ${anchors.val}, ${Math.round(price - anchors.dayLow!)} pts above session low) without volume`);
+      } else if (dir === "BUY" && anchors.vah != null && price >= anchors.vah && nearHigh) {
+        disqualified = true;
+        extraBl.push(`Disqualified: Buying at rotation ceiling (above VAH ${anchors.vah}, ${Math.round(anchors.dayHigh! - price)} pts below session high) without volume`);
+      }
+    }
+    if (anchors.poc != null) {
+      const towardPoc = dir === "BUY" ? anchors.poc > price : anchors.poc < price;
+      if (towardPoc && Math.abs(anchors.poc - price) >= P.wallZone) extraEv.push(`Session POC ${anchors.poc} acts as magnet target`);
     }
 
     if (flags.sessionWindows) {
