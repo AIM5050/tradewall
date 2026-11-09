@@ -1,4 +1,4 @@
-import type { Candle } from "./engine";
+import type { Candle } from "./sim";
 
 export type VolumeProfile = {
   poc: number;
@@ -51,9 +51,9 @@ export function computeVolumeProfile(candles: Candle[], tickSize = 1): VolumePro
   const target = totalVolume * 0.7;
 
   while (currentVol < target && (up < sorted.length - 1 || down > 0)) {
-    const vUp = up < sorted.length - 1 ? tickVol.get(sorted[up + 1]) || 0 : 0;
-    const vDn = down > 0 ? tickVol.get(sorted[down - 1]) || 0 : 0;
-
+    const vUp = up < sorted.length - 1 ? tickVol.get(sorted[up + 1]!) || 0 : 0;
+    const vDn = down > 0 ? tickVol.get(sorted[down - 1]!) || 0 : 0;
+    
     if (vUp >= vDn && up < sorted.length - 1) {
       up++;
       currentVol += vUp;
