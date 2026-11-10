@@ -13,6 +13,7 @@ import { type InstrumentRow, profileFromRow, builtinProfile } from "@/lib/instru
 import { useServerFn } from "@tanstack/react-start";
 import { PriceChart } from "./PriceChart";
 import { Panel, TierPanel, TradeMonitor, WallMap } from "./Widgets";
+import { AuctionGauge, VolumeProfileLadder, useSessionAuction } from "./Auction";
 
 export function Dashboard() {
   const [settings, saveSettings] = useSettings();
@@ -39,12 +40,13 @@ export function Dashboard() {
 
   const m = useMarket(settings, profile);
 
-
   const tradeKey = `${settings.mode}-${profile.id}-`;
   const { trades, upsert } = useJournal();
   const [alerts, setAlerts] = useState<{ t: number; text: string; kind: string }[]>([]);
   const closed = useMemo(() => m.candles.slice(0, -1), [m.candles]);
   const lastClosedT = closed.at(-1)?.t;
+  const auction = useSessionAuction(closed);
+  const [sideTab, setSideTab] = useState<"walls" | "profile">("walls");
   const ev = useMemo(() => (closed.length > 20 ? evaluate(closed, m.chain, profile) : null), [lastClosedT, m.chain.length > 0, closed.length > 20, profile.id, closed.at(-1)?.c]); // eslint-disable-line react-hooks/exhaustive-deps
   const live = settings.mode === "live";
   const active = live
@@ -190,6 +192,7 @@ export function Dashboard() {
       <main className="grid gap-3 p-3 lg:grid-cols-12">
         <div className="space-y-3 lg:col-span-8">
           {ev && <DeskPulseCard ev={ev} label={profile.label} at={lastClosedT ?? null} />}
+          {auction && <AuctionGauge a={auction} price={price} />}
           <Panel title={`${profile.label} FUT · 5m${m.expiry ? ` · chain ${m.expiry}` : ""}`} right={<span className="font-mono text-[10px] text-muted-foreground">walls · 15m FVG · swings · CHoCH/BOS · CVD</span>}>
             <PriceChart candles={m.candles} ev={ev} trade={active} />
           </Panel>
@@ -202,7 +205,22 @@ export function Dashboard() {
         </div>
         <div className="space-y-3 lg:col-span-4">
           <Panel title="Active trade monitor"><TradeMonitor trade={active} price={price} /></Panel>
-          <Panel title="Wall map · GEX profile">{ev ? <WallMap ev={ev} /> : <p className="text-sm text-muted-foreground">Waiting for option chain…</p>}</Panel>
+          <Panel
+            title={sideTab === "walls" ? "Wall map · GEX profile" : "Session volume profile"}
+            right={
+              <div className="flex gap-1 font-mono text-[10px]">
+                {(["walls", "profile"] as const).map((t) => (
+                  <button key={t} onClick={() => setSideTab(t)} className={cn("rounded px-1.5 py-0.5", sideTab === t ? "bg-primary/20 text-primary" : "text-muted-foreground hover:text-foreground")}>
+                    {t === "walls" ? "OI walls" : "Volume"}
+                  </button>
+                ))}
+              </div>
+            }
+          >
+            {sideTab === "walls"
+              ? ev ? <WallMap ev={ev} /> : <p className="text-sm text-muted-foreground">Waiting for option chain…</p>
+              : auction ? <VolumeProfileLadder a={auction} price={price} /> : <p className="text-sm text-muted-foreground">Waiting for today's candles…</p>}
+          </Panel>
           <Panel title="Alerts">
             <div className="max-h-48 space-y-1 overflow-y-auto">
               {alerts.length ? alerts.map((a, i) => (
