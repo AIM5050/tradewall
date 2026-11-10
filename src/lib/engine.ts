@@ -792,7 +792,7 @@ export function evaluate(
       }
     }
 
-    }
+
 
     if (flags.sessionWindows) {
       if (inPrimeWindow) { adjusted += 3; extraEv.push("Prime session window active"); }
