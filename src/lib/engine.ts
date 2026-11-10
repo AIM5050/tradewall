@@ -158,11 +158,10 @@ export function computeAnchors(closed: Candle[], sessionOpenMin = 540, nowMs = D
     cumPv += typical * c.v;
     cumV += c.v;
   }
-  const vwap = cumV > 0 ? Math.round((cumPv / cumV) * 10) / 10 : null;
+    const vwap = cumV > 0 ? Math.round((cumPv / cumV) * 10) / 10 : null;
 
-  return { pdh, pdl, pdc, priorDay: priorDayKey, sessionOpen, ibHigh, ibLow, vwap, dayHigh, dayLow, pdRange };
-
-  const vp = computeVolumeProfile(todayCandles, 1);
+  const tick = sessionOpen != null && sessionOpen > 5000 ? Math.max(1, Math.round(sessionOpen / 2000)) : 0.1;
+  const vp = todayCandles.length >= 3 ? computeVolumeProfile(todayCandles, tick) : null;
 
   return {
     pdh,
@@ -770,7 +769,7 @@ export function evaluate(
         disqualified = true;
         extraBl.push(`Disqualified: Entry overextended (${Math.round(rawDistance)} pts from swing pivot) — await pullback`);
       }
-
+    }
           // 6. AUCTION MARKET & ROTATION BOUNDARY GUARD ("Don't Sell the Floor / Buy the Ceiling")
     // In rotational balance, disqualify continuation entries within 15% of the session floor/ceiling
     // unless backed by high breakout volume (>= 1.75x) or a true Wall Breakdown archetype.
