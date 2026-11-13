@@ -20,25 +20,53 @@ export type DhanDirectFeedResult = {
 
 /**
  * Browser-Direct live feed: stateless Edge proxy that fetches Dhan candles, LTP & option chain.
- * Touches ZERO database tables and consumes ZERO database run credits.
+ * If browser credentials are blank, it automatically falls back to your saved Admin credentials.
  */
 export const dhanDirectFeed = createServerFn({ method: "POST" })
   .inputValidator(
     (i: {
-      clientId: string;
-      token: string;
-      securityId: string;
+      clientId?: string;
+      token?: string;
+      securityId?: string;
       instrument: string;
       profile?: InstrumentProfile;
     }) => {
-      if (!i.clientId || !i.token) throw new Error("Missing Dhan Client ID or Access Token in Settings");
-      if (!i.securityId) throw new Error("Missing Futures Security ID in Settings");
+      if (!i.instrument) throw new Error("Missing instrument");
       return i;
     }
   )
   .handler(async ({ data }): Promise<DhanDirectFeedResult> => {
-    const creds = { clientId: data.clientId, token: data.token };
-    const payload = { securityId: data.securityId, instrument: data.instrument };
+    let clientId = data.clientId?.trim();
+    let token = data.token?.trim();
+    let securityId = data.securityId?.trim();
+
+    // Auto-fallback: if browser settings are empty, read from existing Admin config
+    if (!clientId || !token || !securityId) {
+      try {
+        const db = (await import("@/integrations/supabase/client.server")).supabaseAdmin;
+        const [{ data: c }, { data: row }] = await Promise.all([
+          db.from("desk_config").select("client_id, token, crude_fut_id, nifty_fut_id").eq("id", 1).maybeSingle(),
+          db.from("desk_instruments").select("fut_id").eq("id", data.instrument).maybeSingle(),
+        ]);
+        if (!clientId) clientId = c?.client_id ?? "";
+        if (!token) token = c?.token ?? "";
+        if (!securityId) {
+          securityId = row?.fut_id || (data.instrument === "NIFTY" ? c?.nifty_fut_id : data.instrument === "CRUDEOIL" ? c?.crude_fut_id : "") || "";
+        }
+      } catch (e) {
+        console.warn("Could not read admin fallback credentials (database may be paused):", e);
+      }
+    }
+
+    if (!clientId || !token) {
+      throw new Error("Missing Dhan Client ID or Access Token. Save in Admin or click the gear icon.");
+    }
+    if (!securityId) {
+      throw new Error(`Missing futures Security ID for ${data.instrument}. Configure in Admin or Settings.`);
+    }
+
+    const creds = { clientId, token };
+    const payload = { securityId, instrument: data.instrument };
 
     const [intra, ltpRes] = await Promise.all([
       dhanRequest({ ...creds, profile: data.profile, action: "intraday", payload }) as Promise<{ candles: Candle[] }>,
