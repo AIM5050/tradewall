@@ -1,5 +1,5 @@
 // Per-instrument profiles: exchange routing + strategy thresholds scaled to each market.
-export type InstrumentId = "CRUDEOIL" | "NIFTY";
+export type InstrumentId = "CRUDEOIL" | "NIFTY" | "GOLDM" | "SILVERM" | "NATURALGAS" | "COPPER";
 
 export type InstrumentProfile = {
   id: InstrumentId;
@@ -11,7 +11,7 @@ export type InstrumentProfile = {
   /** Scrip master filters */
   scripExch: "MCX" | "NSE";
   symbolPrefix: string;
-  /** Option chain underlying: Crude chain hangs off the future, Nifty off the index (scrip 13) */
+  /** Option chain underlying: Commodity chains hang off the future, Nifty off index scrip 13 */
   chainUnderlying: { scrip: number | "FUT"; seg: string };
   wallZone: number;
   slBuffer: number;
@@ -32,18 +32,18 @@ export type InstrumentProfile = {
   htfClearanceR: number;
   trapBand: number;
   minAaaRvol: number;
-  /** Spot index LTP source for futures-basis tracking (null = no spot feed, basis pillar exempt) */
+  /** Spot index LTP source for futures-basis tracking (null = no spot feed) */
   spotLtp: { seg: string; id: number } | null;
-  /** Session window in IST minutes-from-midnight (start = open, end = last trade minute + grace) */
+  /** Session window in IST minutes-from-midnight */
   sessionStart: number;
   sessionEnd: number;
-  /** Prime windows (IST minutes) with the cleanest institutional flow; signals outside get penalized when the session-window toggle is on */
+  /** Prime windows (IST minutes) with the cleanest institutional flow */
   primeWindows: [number, number][];
   /** Simulator */
   simBase: number;
   simScale: number;
   hours: string;
-  /** Peak equality tolerance percentage for Double Top/Bottom and H&S patterns (e.g. 0.0010 = 0.10%) */
+  /** Peak equality tolerance percentage for Double Top/Bottom and H&S patterns */
   patternTol?: number;
 };
 
@@ -119,6 +119,150 @@ export const INSTRUMENTS: Record<InstrumentId, InstrumentProfile> = {
     simBase: 24500,
     simScale: 3,
     patternTol: 0.0010, // 0.10% (~25 pts on 24,700)
+  },
+  GOLDM: {
+    id: "GOLDM",
+    label: "GOLDM",
+    exchange: "MCX",
+    futSegment: "MCX_COMM",
+    futInstrument: "FUTCOM",
+    scripExch: "MCX",
+    symbolPrefix: "GOLDM-",
+    chainUnderlying: { scrip: "FUT", seg: "MCX_COMM" },
+    wallZone: 120,
+    slBuffer: 10,
+    minRisk: 30,
+    maxRisk: 250,
+    maxPainBand: 100,
+    wallOiBand: 250,
+    overlapBand: 250,
+    retestBand: 25,
+    lot: 10,
+    wallMapRange: 2500,
+    sessionOpenMin: 540,
+    sessionStart: 540, // 9:00 AM IST
+    sessionEnd: 1415,  // 11:35 PM IST
+    primeWindows: [[540, 780], [1170, 1415]],
+    hours: "9:00 AM – 11:35 PM IST",
+    atrPeriod: 14,
+    maxCandleAtrMult: 2,
+    overextendPts: 100,
+    minAaaRr: 1.8,
+    htfClearanceR: 1.5,
+    trapBand: 50,
+    minAaaRvol: 1.5,
+    spotLtp: null,
+    simBase: 138000,
+    simScale: 10,
+    patternTol: 0.0008, // 0.08% (~110 pts on 138,000)
+  },
+  SILVERM: {
+    id: "SILVERM",
+    label: "SILVERM",
+    exchange: "MCX",
+    futSegment: "MCX_COMM",
+    futInstrument: "FUTCOM",
+    scripExch: "MCX",
+    symbolPrefix: "SILVERM-",
+    chainUnderlying: { scrip: "FUT", seg: "MCX_COMM" },
+    wallZone: 180,
+    slBuffer: 15,
+    minRisk: 40,
+    maxRisk: 350,
+    maxPainBand: 150,
+    wallOiBand: 250,
+    overlapBand: 250,
+    retestBand: 35,
+    lot: 5,
+    wallMapRange: 3000,
+    sessionOpenMin: 540,
+    sessionStart: 540, // 9:00 AM IST
+    sessionEnd: 1415,  // 11:35 PM IST
+    primeWindows: [[540, 780], [1170, 1415]],
+    hours: "9:00 AM – 11:35 PM IST",
+    atrPeriod: 14,
+    maxCandleAtrMult: 2,
+    overextendPts: 150,
+    minAaaRr: 1.8,
+    htfClearanceR: 1.5,
+    trapBand: 75,
+    minAaaRvol: 1.5,
+    spotLtp: null,
+    simBase: 92000,
+    simScale: 10,
+    patternTol: 0.0008, // 0.08% (~75 pts on 92,000)
+  },
+  NATURALGAS: {
+    id: "NATURALGAS",
+    label: "NATURALGAS",
+    exchange: "MCX",
+    futSegment: "MCX_COMM",
+    futInstrument: "FUTCOM",
+    scripExch: "MCX",
+    symbolPrefix: "NATURALGAS-",
+    chainUnderlying: { scrip: "FUT", seg: "MCX_COMM" },
+    wallZone: 2.0,
+    slBuffer: 0.2,
+    minRisk: 0.8,
+    maxRisk: 4.5,
+    maxPainBand: 1.5,
+    wallOiBand: 5,
+    overlapBand: 5,
+    retestBand: 0.4,
+    lot: 1250,
+    wallMapRange: 25,
+    sessionOpenMin: 540,
+    sessionStart: 540, // 9:00 AM IST
+    sessionEnd: 1415,  // 11:35 PM IST
+    primeWindows: [[540, 780], [1170, 1415]],
+    hours: "9:00 AM – 11:35 PM IST",
+    atrPeriod: 14,
+    maxCandleAtrMult: 2,
+    overextendPts: 2.0,
+    minAaaRr: 1.8,
+    htfClearanceR: 1.5,
+    trapBand: 1.0,
+    minAaaRvol: 1.5,
+    spotLtp: null,
+    simBase: 220,
+    simScale: 0.1,
+    patternTol: 0.0015, // 0.15% (~0.33 pts on 220)
+  },
+  COPPER: {
+    id: "COPPER",
+    label: "COPPER",
+    exchange: "MCX",
+    futSegment: "MCX_COMM",
+    futInstrument: "FUTCOM",
+    scripExch: "MCX",
+    symbolPrefix: "COPPER-",
+    chainUnderlying: { scrip: "FUT", seg: "MCX_COMM" },
+    wallZone: 2.5,
+    slBuffer: 0.3,
+    minRisk: 1.0,
+    maxRisk: 6.0,
+    maxPainBand: 2.0,
+    wallOiBand: 5,
+    overlapBand: 5,
+    retestBand: 0.6,
+    lot: 2500,
+    wallMapRange: 35,
+    sessionOpenMin: 540,
+    sessionStart: 540, // 9:00 AM IST
+    sessionEnd: 1415,  // 11:35 PM IST
+    primeWindows: [[540, 780], [1170, 1415]],
+    hours: "9:00 AM – 11:35 PM IST",
+    atrPeriod: 14,
+    maxCandleAtrMult: 2,
+    overextendPts: 2.5,
+    minAaaRr: 1.8,
+    htfClearanceR: 1.5,
+    trapBand: 1.2,
+    minAaaRvol: 1.5,
+    spotLtp: null,
+    simBase: 850,
+    simScale: 0.2,
+    patternTol: 0.0012, // 0.12% (~1.0 pt on 850)
   },
 };
 
