@@ -1,3 +1,4 @@
+import { extractMarketSnapshot } from "./snapshots";
 import { M5, type Candle, type Strike } from "./sim";
 import { type InstrumentProfile, DEFAULT_PROFILE } from "./instruments";
 import { evaluate, openTrade, stepTrade, closeTrade, type Trade } from "./engine";
@@ -97,6 +98,32 @@ export async function runDeskSync(db: Admin, now = Date.now()) {
 
         const ev = evaluate(closed, chain, P, now, flags);
         const c = closed.at(-1)!;
+ // ---- Record 5m Market Metrics Snapshot to DB ----
+        try {
+          const snap = extractMarketSnapshot(id, c.t, ev);
+          await db.from("desk_snapshots").upsert({
+            id: snap.id,
+            instrument: id,
+            t: snap.t,
+            price: snap.price,
+            cvd_slope: snap.cvdSlope,
+            net_gex: snap.netGex,
+            vah: snap.vah,
+            val: snap.val,
+            poc: snap.poc,
+            call_wall: ev.analysis.callWall,
+            put_wall: ev.analysis.putWall,
+            delta_call_wall: snap.deltaCallWall,
+            delta_put_wall: snap.deltaPutWall,
+            max_pain: snap.maxPain,
+            total_ce_chg_5: snap.totalCeChg5,
+            total_pe_chg_5: snap.totalPeChg5,
+            spot_strikes: snap.spotStrikes as never,
+          });
+        } catch (errSnap) {
+          console.error("Snapshot error:", errSnap);
+        }
+        // -------
         const { data: openRow } = await db.from("desk_trades").select("data").eq("instrument", id).eq("status", "OPEN").maybeSingle();
 
         if (openRow) {
