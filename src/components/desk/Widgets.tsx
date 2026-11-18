@@ -1,6 +1,6 @@
 import { cn } from "@/lib/utils";
 import type { Evaluation, Trade } from "@/lib/engine";
-import { Check, X, ShieldAlert, Zap } from "lucide-react";
+import { Check, X } from "lucide-react";
 
 export function Panel({ title, right, children, className }: { title: string; right?: React.ReactNode; children: React.ReactNode; className?: string }) {
   return (
@@ -47,7 +47,13 @@ export function TierPanel({ ev }: { ev: Evaluation }) {
       {/* Tier 2: Delta-Weighted Walls & Location */}
       <Panel title="Tier 2 · Delta Walls & FVGs" right={<Tick ok={ev.checks.location} />}>
         <div className="font-mono text-sm">
-          {ev.loc.ok ? <span className="text-bull">IN ZONE · {ev.loc.label}</span> : <span className="text-muted-foreground">No man's land</span>}
+          {ev.loc.ok ? (
+            <span className="font-semibold text-primary">
+              IN ZONE · <span className="text-foreground">{ev.loc.label}</span>
+            </span>
+          ) : (
+            <span className="text-muted-foreground">No man's land</span>
+          )}
         </div>
         <ul className="mt-2 space-y-1 font-mono text-xs text-muted-foreground">
           <li>Call Wall {ev.analysis.callWall} {ev.analysis.deltaWeightedWalls && "· Δ-weighted"} (Δ {ev.price - ev.analysis.callWall})</li>
