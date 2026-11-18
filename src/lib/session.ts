@@ -4,6 +4,7 @@ import type { InstrumentId, InstrumentProfile } from "./instruments";
 export const SESSIONS: Record<InstrumentId, { start: number; end: number }> = {
   CRUDEOIL: { start: 11 * 60, end: 22 * 60 + 30 }, // 11:00 AM – 10:30 PM IST (11.5 hrs)
   NIFTY: { start: 10 * 60, end: 15 * 60 + 15 },    // 10:00 AM – 03:15 PM IST (5.25 hrs)
+  BANKNIFTY: { start: 10 * 60, end: 15 * 60 + 15 },// 10:00 AM – 03:15 PM IST (5.25 hrs)
   GOLDM: { start: 9 * 60, end: 23 * 60 + 35 },     // 09:00 AM – 11:35 PM IST
   SILVERM: { start: 9 * 60, end: 23 * 60 + 35 },   // 09:00 AM – 11:35 PM IST
   NATURALGAS: { start: 9 * 60, end: 23 * 60 + 35 },// 09:00 AM – 11:35 PM IST
