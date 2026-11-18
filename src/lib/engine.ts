@@ -5,7 +5,6 @@ import { type EngineFlags, DEFAULT_FLAGS } from "./instrument-row";
 import { findChartPatterns, type ChartPattern } from "./patterns";
 import { computeVolumeProfile } from "./volume-profile";
 
-
 export const WALL_ZONE = 20;
 export const SL_BUFFER = 2;
 export const T1_RR = 1.5;
@@ -90,7 +89,6 @@ export function fvgSupportsDir(f: FVG, dir: "BUY" | "SELL"): boolean {
   }
 }
 
-
 // ---------------- Multi-timeframe Session Anchors ----------------
 export type SessionAnchors = {
   pdh: number | null;
@@ -116,7 +114,7 @@ export function istDay(tMs: number): string {
 
 export function computeAnchors(closed: Candle[], sessionOpenMin = 540, nowMs = Date.now()): SessionAnchors {
   if (!closed.length) {
-    return { pdh: null, pdl: null, pdc: null, priorDay: null, sessionOpen: null, ibHigh: null, ibLow: null, vwap: null, dayHigh: null, dayLow: null, pdRange: null };
+    return { pdh: null, pdl: null, pdc: null, priorDay: null, sessionOpen: null, ibHigh: null, ibLow: null, vwap: null, dayHigh: null, dayLow: null, pdRange: null, poc: null, vah: null, val: null };
   }
   const todayKey = istDay(nowMs);
   const byDay = new Map<string, Candle[]>();
@@ -158,7 +156,7 @@ export function computeAnchors(closed: Candle[], sessionOpenMin = 540, nowMs = D
     cumPv += typical * c.v;
     cumV += c.v;
   }
-    const vwap = cumV > 0 ? Math.round((cumPv / cumV) * 10) / 10 : null;
+  const vwap = cumV > 0 ? Math.round((cumPv / cumV) * 10) / 10 : null;
 
   const tick = sessionOpen != null && sessionOpen > 5000 ? Math.max(1, Math.round(sessionOpen / 2000)) : 0.1;
   const vp = todayCandles.length >= 3 ? computeVolumeProfile(todayCandles, tick) : null;
@@ -200,7 +198,7 @@ export function anchorEvidence(dir: "BUY" | "SELL", a: SessionAnchors, price: nu
     if (dir === "BUY" && price > a.pdh) ev.push(`Holding above Previous Day High (${a.pdh})`);
     if (dir === "SELL" && price < a.pdl) ev.push(`Trading below Previous Day Low (${a.pdl})`);
   }
-    if (a.poc != null) {
+  if (a.poc != null) {
     if (dir === "BUY" && price > a.poc) ev.push(`Trading above Session POC (${a.poc})`);
     if (dir === "SELL" && price < a.poc) ev.push(`Trading below Session POC (${a.poc})`);
   }
@@ -232,6 +230,7 @@ export type ChainAnalysis = {
   pcr: number;
   atmIv: number;
   oiShift: number;
+  spotOiShift?: number;
   oiCallWall: number;
   oiPutWall: number;
 };
@@ -245,6 +244,7 @@ export function analyzeChain(chain: Strike[], spot: number, lot = 100, wallBand 
       putWall: spot - 100,
       maxPain: spot,
       oiShift: 0,
+      spotOiShift: 0,
       pcr: 1,
       atmIv: 20,
       oiCallWall: spot + 100,
@@ -351,6 +351,25 @@ export function analyzeChain(chain: Strike[], spot: number, lot = 100, wallBand 
   const pcr = totalCallOi > 0 ? +(totalPutOi / totalCallOi).toFixed(2) : 1;
   const oiShift = rows.reduce((a, r) => a + (r.peChg ?? 0) - (r.ceChg ?? 0), 0);
 
+  // Spot ±5 strikes (ATM ± 5 strikes) near-money delta
+  let atmIdx = 0;
+  let minDistance = Number.POSITIVE_INFINITY;
+  for (let i = 0; i < rows.length; i++) {
+    const diff = Math.abs(rows[i]!.strike - spot);
+    if (diff < minDistance) {
+      minDistance = diff;
+      atmIdx = i;
+    }
+  }
+  const spotSlice = rows.slice(Math.max(0, atmIdx - 5), Math.min(rows.length, atmIdx + 6));
+  let spotCeChg = 0;
+  let spotPeChg = 0;
+  for (const r of spotSlice) {
+    spotCeChg += r.ceChg ?? 0;
+    spotPeChg += r.peChg ?? 0;
+  }
+  const spotOiShift = spotPeChg - spotCeChg;
+
   return {
     rows,
     callWall: effectiveCallWall,
@@ -371,6 +390,7 @@ export function analyzeChain(chain: Strike[], spot: number, lot = 100, wallBand 
     oiCallWall,
     oiPutWall,
     oiShift,
+    spotOiShift,
   };
 }
 
@@ -379,12 +399,67 @@ export type MacroBias = { dir: "BULL" | "BEAR" | "NEUTRAL"; score: number; reaso
 export function macroBias(a: ChainAnalysis, spot: number, maxPainBand = 10): MacroBias {
   let score = 0;
   const reasons: string[] = [];
-  if (a.netGex > 0) { score += 1; reasons.push(`Net GEX positive (+${a.netGex} Cr) — dealer long gamma dampens volatility`); }
-  else if (a.netGex < 0) { score -= 1; reasons.push(`Net GEX negative (${a.netGex} Cr) — short gamma accelerates moves`); }
-  if (spot > a.maxPain + maxPainBand) { score += 1; reasons.push(`Price above Max Pain (${a.maxPain})`); }
-  else if (spot < a.maxPain - maxPainBand) { score -= 1; reasons.push(`Price below Max Pain (${a.maxPain})`); }
-  if (a.pcr > 1.1) { score += 1; reasons.push(`PCR bullish (${a.pcr})`); }
-  else if (a.pcr < 0.9) { score -= 1; reasons.push(`PCR bearish (${a.pcr})`); }
+
+  // 1. Put-Call Ratio (Writer Positioning Floor vs Ceiling)
+  if (a.pcr >= 1.15) {
+    score += 1;
+    reasons.push(`PCR bullish (${a.pcr}) — heavy put writer support floor`);
+  } else if (a.pcr <= 0.85) {
+    score -= 1;
+    reasons.push(`PCR bearish (${a.pcr}) — heavy call writer overhead ceiling`);
+  }
+
+  // 2. Net OI Shift (Whole Chain: Put Writing vs Call Writing)
+  if (a.oiShift > 0) {
+    score += 1;
+    reasons.push(`Net OI shift positive (+${a.oiShift}) — put additions exceed call additions`);
+  } else if (a.oiShift < 0) {
+    score -= 1;
+    reasons.push(`Net OI shift negative (${a.oiShift}) — call additions exceed put additions`);
+  }
+
+  // 3. Near-Money Spot ±5 Strikes Delta (Actionable 5m Local Flow)
+  const spotShift = a.spotOiShift ?? 0;
+  if (spotShift > 0) {
+    score += 1;
+    reasons.push(`Spot ±5 strikes: net put writing (+${spotShift}) — local bullish delta`);
+  } else if (spotShift < 0) {
+    score -= 1;
+    reasons.push(`Spot ±5 strikes: net call writing (${spotShift}) — local bearish delta`);
+  }
+
+  // 4. Wall OI Migration (Defensive vs Capitulating Writers)
+  if (a.callWallOiChange > 0 && a.putWallOiChange <= 0) {
+    score -= 1;
+    reasons.push(`Call Wall expanding (+${a.callWallOiChange}) while Put Wall unwinds — bearish ceiling`);
+  } else if (a.putWallOiChange > 0 && a.callWallOiChange <= 0) {
+    score += 1;
+    reasons.push(`Put Wall expanding (+${a.putWallOiChange}) while Call Wall unwinds — bullish floor`);
+  }
+
+  // 5. Price vs Institutional Walls
+  if (spot > a.callWall) {
+    score += 1;
+    reasons.push(`Price holding above Call Wall (${a.callWall}) — bullish breakout territory`);
+  } else if (spot < a.putWall) {
+    score -= 1;
+    reasons.push(`Price trading below Put Wall (${a.putWall}) — bearish breakdown territory`);
+  }
+
+  // 6. Net GEX (Gamma Regime context — NOT directional trend fuel)
+  if (a.netGex > 0) {
+    reasons.push(`Net GEX +${a.netGex} Cr — dealer long gamma dampens volatility (pin/range)`);
+  } else if (a.netGex < 0) {
+    reasons.push(`Net GEX ${a.netGex} Cr — dealer short gamma accelerates directional moves`);
+  }
+
+  // 7. Max Pain Magnet Context (Gravitational pull toward pain strike)
+  if (spot > a.maxPain + maxPainBand) {
+    reasons.push(`Spot above Max Pain (${a.maxPain}) — gravitational drag down toward pain`);
+  } else if (spot < a.maxPain - maxPainBand) {
+    reasons.push(`Spot below Max Pain (${a.maxPain}) — gravitational pull up toward pain`);
+  }
+
   const dir = score >= 2 ? "BULL" : score <= -2 ? "BEAR" : "NEUTRAL";
   return { dir, score, reasons };
 }
@@ -410,7 +485,6 @@ export function locationFilter(price: number, a: Pick<ChainAnalysis, "callWall" 
     : "Mid-range";
   return { ok, nearWall: nearCall ? "CALL" : nearPut ? "PUT" : null, inside, label };
 }
-
 
 export type Swing = { i: number; t: number; price: number; kind: "H" | "L" };
 export type StructEvent = { i: number; t: number; type: "CHoCH" | "BOS"; dir: "BULL" | "BEAR"; level: number; price: number };
@@ -646,8 +720,7 @@ export function evaluate(
     return isExpiryDay && minNow >= 780; // After 13:00 IST
   };
 
-   // 1. Wall proximity threshold: maximum points price is allowed to be past a wall
-  // Allowed breakout extension now scales up to the instrument's max risk (anti-chase guard still applies).
+  // 1. Wall proximity threshold: maximum points price is allowed to be past a wall
   const maxWallDistance = Math.max(P.wallZone * 1.5, P.overextendPts || P.wallZone * 1.5, P.maxRisk);
   const nearCall = Math.abs(last.c - analysis.callWall) <= P.wallZone;
   const nearPut = Math.abs(last.c - analysis.putWall) <= P.wallZone;
@@ -710,7 +783,7 @@ export function evaluate(
   ];
   const patternLevels = new Map<string, { stopAnchor: number; t2: number }>();
 
-   const addCandidate = (setupType: SetupType, dir: "BUY" | "SELL", score: number, evidence: string[], blockers: string[]) => {
+  const addCandidate = (setupType: SetupType, dir: "BUY" | "SELL", score: number, evidence: string[], blockers: string[]) => {
     const htf = htfCtx(dir);
     let adjusted = score + htf.adj;
     const extraEv: string[] = [];
@@ -718,14 +791,12 @@ export function evaluate(
     let disqualified = false;
 
     // 1. OPPOSING 1H FVG ROADBLOCK GUARD (Kills Gold Trade 1)
-    // Never short into an opposing 1h Bull FVG or buy into an opposing 1h Bear FVG
     if (htf.bl.some((b) => b.includes("Inside opposing 1h"))) {
       disqualified = true;
       extraBl.push(`Disqualified: Sitting directly inside opposing 1h ${dir === "BUY" ? "Bearish" : "Bullish"} FVG roadblock`);
     }
 
     // 2. HIGHER TIMEFRAME 1H STRUCTURE GUARD (Kills Gold Trade 2)
-    // Continuation & Breakout trades must NEVER fight higher timeframe (1h) trend
     if (setupType !== "DEFENDED_CALL_WALL_REVERSAL" && setupType !== "DEFENDED_PUT_WALL_REVERSAL") {
       const oppTrend = dir === "BUY" ? "BEAR" : "BULL";
       if (trend60 === oppTrend) {
@@ -735,8 +806,6 @@ export function evaluate(
     }
 
     // 3. INTRADAY VWAP INVENTORY GUARD (Kills Gold Trade 2)
-    // Never short continuation trades when price is significantly above VWAP (+1000 pts trap)
-    // Never buy continuation trades when price is significantly below VWAP
     if (anchors.vwap != null && setupType !== "DEFENDED_CALL_WALL_REVERSAL" && setupType !== "DEFENDED_PUT_WALL_REVERSAL") {
       if (dir === "SELL" && price > anchors.vwap + P.wallZone * 0.5) {
         disqualified = true;
@@ -748,7 +817,6 @@ export function evaluate(
     }
 
     // 4. OPENING 15-MINUTE PRICE DISCOVERY COOLDOWN (Kills Gold Trade 3)
-    // Prevent breakout/continuation gap traps during initial 15 minutes of session open
     const isOpeningDiscovery = minNow < P.sessionStart + 15;
     if (isOpeningDiscovery && setupType !== "DEFENDED_CALL_WALL_REVERSAL" && setupType !== "DEFENDED_PUT_WALL_REVERSAL") {
       disqualified = true;
@@ -756,7 +824,6 @@ export function evaluate(
     }
 
     // 5. ANTI-CHASE PIVOT DISTANCE GUARD (Kills 250-point max stop loss traps)
-    // If the swing pivot is stale/far, fall back to a dynamic FVG-boundary / impulse-bar stop when it fits risk.
     const recentPivot = [...ms.swings].reverse().find((s) => (dir === "BUY" ? s.kind === "L" && s.price < price : s.kind === "H" && s.price > price));
     if (setupType !== "PATTERN_FIB_BREAKOUT" && recentPivot) {
       const rawDistance = dir === "BUY" ? price - recentPivot.price : recentPivot.price - price;
@@ -770,9 +837,8 @@ export function evaluate(
         extraBl.push(`Disqualified: Entry overextended (${Math.round(rawDistance)} pts from swing pivot) — await pullback`);
       }
     }
-          // 6. AUCTION MARKET & ROTATION BOUNDARY GUARD ("Don't Sell the Floor / Buy the Ceiling")
-    // In rotational balance, disqualify continuation entries within 15% of the session floor/ceiling
-    // unless backed by high breakout volume (>= 1.75x) or a true Wall Breakdown archetype.
+
+    // 6. AUCTION MARKET & ROTATION BOUNDARY GUARD ("Don't Sell the Floor / Buy the Ceiling")
     if (anchors.dayHigh != null && anchors.dayLow != null) {
       const sessionRange = anchors.dayHigh - anchors.dayLow;
       const floorThreshold = anchors.dayLow + Math.max(P.wallZone, sessionRange * 0.15);
@@ -791,8 +857,6 @@ export function evaluate(
         );
       }
     }
-
-
 
     if (flags.sessionWindows) {
       if (inPrimeWindow) { adjusted += 3; extraEv.push("Prime session window active"); }
@@ -875,11 +939,14 @@ export function evaluate(
     }
   }
 
-
   if (directionEvent && loc.ok && !bullBreakout && !bearBreakdown && !bullRetest && !bearRetest && !callRejection && !putRejection) {
     const dir = directionEvent.dir === "BULL" ? "BUY" : "SELL";
-    addCandidate("STRUCTURE_CONTINUATION", dir, 12 + 20 + 15 + (volumeExpansion ? 10 : 0) + (oiSupports(dir) ? 10 : 0) + advisory(dir) + wallDataBonus,
-      [`Recent ${directionEvent.dir.toLowerCase()} 5m CHoCH/BOS`, `At a wall/FVG location: ${loc.label}`, "CVD proxy aligned with structure", ...(oiSupports(dir) ? [`Futures OI: ${futuresParticipation.toLowerCase().replaceAll("_", " ")}`] : [])], futuresOiChange == null ? ["Futures OI unavailable"] : []);
+    // Ensure we do NOT enter a continuation trade directly into an opposing unmitigated FVG roadblock
+    const opposingFvg = loc.inside.find((f) => !f.inverted && (dir === "BUY" ? f.kind === "BEAR" : f.kind === "BULL"));
+    if (!opposingFvg) {
+      addCandidate("STRUCTURE_CONTINUATION", dir, 12 + 20 + 15 + (volumeExpansion ? 10 : 0) + (oiSupports(dir) ? 10 : 0) + advisory(dir) + wallDataBonus,
+        [`Recent ${directionEvent.dir.toLowerCase()} 5m CHoCH/BOS`, `At a wall/FVG location: ${loc.label}`, "CVD proxy aligned with structure", ...(oiSupports(dir) ? [`Futures OI: ${futuresParticipation.toLowerCase().replaceAll("_", " ")}`] : [])], futuresOiChange == null ? ["Futures OI unavailable"] : []);
+    }
   }
 
   // PATTERN_FIB_BREAKOUT: a 5m pattern whose fresh close broke its 61.8% retracement.
@@ -928,7 +995,20 @@ export function evaluate(
         : { stopAnchor: stopAnchors.get(`${bestCandidate.setupType}:${bestCandidate.dir}`) },
     );
   }
-  const regime = wallsOverlap ? "WALL_COMPRESSION" as const : bullBreakout ? "CALL_WALL_BREAKOUT" as const : bearBreakdown ? "PUT_WALL_BREAKDOWN" as const : ms.trend ? "TRENDING" as const : "RANGE" as const;
+
+  // Precedence: Breakouts & Breakdowns override Wall Compression.
+  // Compression only applies when walls are adjacent/same-strike AND price is hovering in that band.
+  const inOverlapZone = wallsOverlap && Math.abs(price - (analysis.callWall + analysis.putWall) / 2) <= P.wallZone * 1.5;
+  const regime = bullBreakout
+    ? ("CALL_WALL_BREAKOUT" as const)
+    : bearBreakdown
+    ? ("PUT_WALL_BREAKDOWN" as const)
+    : inOverlapZone
+    ? ("WALL_COMPRESSION" as const)
+    : ms.trend
+    ? ("TRENDING" as const)
+    : ("RANGE" as const);
+
   const checks = {
     bias: bias.dir !== "NEUTRAL",
     location: loc.ok,
