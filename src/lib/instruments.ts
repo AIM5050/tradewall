@@ -1,5 +1,12 @@
 // Per-instrument profiles: exchange routing + strategy thresholds scaled to each market.
-export type InstrumentId = "CRUDEOIL" | "NIFTY" | "GOLDM" | "SILVERM" | "NATURALGAS" | "COPPER";
+export type InstrumentId =
+  | "CRUDEOIL"
+  | "NIFTY"
+  | "BANKNIFTY"
+  | "GOLDM"
+  | "SILVERM"
+  | "NATURALGAS"
+  | "COPPER";
 
 export type InstrumentProfile = {
   id: InstrumentId;
@@ -11,7 +18,7 @@ export type InstrumentProfile = {
   /** Scrip master filters */
   scripExch: "MCX" | "NSE";
   symbolPrefix: string;
-  /** Option chain underlying: Commodity chains hang off the future, Nifty off index scrip 13 */
+  /** Option chain underlying: Commodity chains hang off the future, Nifty/BankNifty off index scrip */
   chainUnderlying: { scrip: number | "FUT"; seg: string };
   wallZone: number;
   slBuffer: number;
@@ -69,7 +76,7 @@ export const INSTRUMENTS: Record<InstrumentId, InstrumentProfile> = {
     wallMapRange: 350,
     sessionOpenMin: 660,
     sessionStart: 660, // 11:00 AM IST
-    sessionEnd: 1350,   // 10:30 PM IST
+    sessionEnd: 1350,  // 10:30 PM IST
     primeWindows: [[660, 780], [1170, 1350]],
     hours: "11:00 AM – 10:30 PM IST",
     atrPeriod: 14,
@@ -119,6 +126,42 @@ export const INSTRUMENTS: Record<InstrumentId, InstrumentProfile> = {
     simBase: 24500,
     simScale: 3,
     patternTol: 0.0010, // 0.10% (~25 pts on 24,700)
+  },
+  BANKNIFTY: {
+    id: "BANKNIFTY",
+    label: "BANKNIFTY",
+    exchange: "NSE",
+    futSegment: "NSE_FNO",
+    futInstrument: "FUTIDX",
+    scripExch: "NSE",
+    symbolPrefix: "BANKNIFTY-",
+    chainUnderlying: { scrip: 25, seg: "IDX_I" }, // Nifty Bank Index scrip ID 25 in Dhan
+    wallZone: 80,
+    slBuffer: 10,
+    minRisk: 30,
+    maxRisk: 250,
+    maxPainBand: 50,
+    wallOiBand: 200,
+    overlapBand: 200,
+    retestBand: 25,
+    lot: 30,
+    wallMapRange: 1500,
+    sessionOpenMin: 600,
+    sessionStart: 600, // 10:00 AM IST
+    sessionEnd: 915,   // 03:15 PM IST
+    primeWindows: [[600, 690], [795, 915]],
+    hours: "10:00 AM – 3:15 PM IST",
+    atrPeriod: 14,
+    maxCandleAtrMult: 2,
+    overextendPts: 70,
+    minAaaRr: 1.8,
+    htfClearanceR: 1.5,
+    trapBand: 30,
+    minAaaRvol: 1.5,
+    spotLtp: { seg: "IDX_I", id: 25 },
+    simBase: 52000,
+    simScale: 5,
+    patternTol: 0.0010, // 0.10% (~50 pts on 52,000)
   },
   GOLDM: {
     id: "GOLDM",
