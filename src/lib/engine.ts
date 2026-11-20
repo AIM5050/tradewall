@@ -1229,57 +1229,126 @@ export function journalStats(trades: Trade[]) {
   };
 }
 
-// ---------------- Desk Pulse (2-line plain-English brief) ----------------
+// ---------------- Desk Pulse (Plain-English Natural Trader Read) ----------------
 export type DeskPulse = { tone: "BULL" | "BEAR" | "NEUTRAL"; state: string; tactics: string };
 
 const FLOW_TEXT: Record<string, string> = {
-  LONG_BUILDUP: "buyers adding fresh longs",
-  SHORT_BUILDUP: "sellers adding fresh shorts",
-  SHORT_COVERING: "shorts covering (squeeze fuel)",
-  LONG_UNWINDING: "longs exiting",
-  FLAT: "futures OI flat",
-  UNAVAILABLE: "futures OI unavailable",
+  LONG_BUILDUP: "Buyers adding fresh longs",
+  SHORT_BUILDUP: "Sellers adding fresh shorts",
+  SHORT_COVERING: "Trapped shorts covering in panic",
+  LONG_UNWINDING: "Buyers exiting and liquidating longs",
+  FLAT: "Futures volume and OI are neutral",
+  UNAVAILABLE: "Futures OI unavailable",
 };
 
-/** Two-line read of what is happening now, derived only from the evaluation (refreshes per closed 5m candle). */
+/** Plain-English, natural trader advice derived directly from the evaluation (refreshes per closed 5m candle). */
 export function deskPulse(ev: Evaluation): DeskPulse {
   const { anchors: a, price, profile: P, analysis } = ev;
   const r = (v: number) => Math.round(v * 10) / 10;
   const parts: string[] = [];
 
-  // Line 1 — gap, where price sits vs yesterday and today's value
+  // 1. Session Open & Gap context
   if (a.pdc != null && a.sessionOpen != null) {
     const gap = a.sessionOpen - a.pdc;
     const big = Math.max(P.wallZone * 3, (a.pdRange ?? 0) * 0.3);
-    if (Math.abs(gap) >= big) parts.push(`Gap ${gap > 0 ? "up" : "down"} ${Math.abs(r(gap))} pts vs PDC ${a.pdc}`);
-    else parts.push(`Normal open (${gap >= 0 ? "+" : ""}${r(gap)} vs PDC)`);
+    if (Math.abs(gap) >= big) {
+      parts.push(`Gap ${gap > 0 ? "up" : "down"} ${Math.abs(r(gap))} pts vs PDC ${a.pdc}`);
+    } else {
+      parts.push(`Normal open (${gap >= 0 ? "+" : ""}${r(gap)} pts vs PDC ${a.pdc})`);
+    }
   }
-  if (a.pdh != null && price > a.pdh) parts.push(`above PDH ${a.pdh}`);
+
+  // 2. Acceptance relative to yesterday's range
+  if (a.pdh != null && price > a.pdh) parts.push(`trading above PDH ${a.pdh}`);
   else if (a.pdl != null && price < a.pdl) parts.push(`below PDL ${a.pdl}`);
   else if (a.pdh != null && a.pdl != null) parts.push(`inside yesterday's range ${a.pdl}–${a.pdh}`);
-  if (a.vwap != null) parts.push(`${price >= a.vwap ? "above" : "below"} VWAP ${r(a.vwap)}`);
 
-  // Who is in control: combine VWAP side, CVD slope and 5m trend
+  // 3. Fair-value VWAP alignment
+  if (a.vwap != null) parts.push(`${price >= a.vwap ? "above" : "below"} fair-value VWAP ${r(a.vwap)}`);
+
+  // 4. Who is in control: combine VWAP side, CVD slope, and 5m trend
   let s = 0;
   if (a.vwap != null) s += price >= a.vwap ? 1 : -1;
   s += ev.cvdSlope > 0 ? 1 : ev.cvdSlope < 0 ? -1 : 0;
   s += ev.ms.trend === "BULL" ? 1 : ev.ms.trend === "BEAR" ? -1 : 0;
   const tone: DeskPulse["tone"] = s >= 2 ? "BULL" : s <= -2 ? "BEAR" : "NEUTRAL";
-  const control = tone === "BULL" ? "buyers in control" : tone === "BEAR" ? "sellers in control" : "two-way auction";
-  const state = `${parts.join(" · ")} — ${control}.`;
 
-  // Line 2 — flow, gamma, and what to do
+  let controlDesc = "balanced two-way auction";
+  if (tone === "BULL") {
+    controlDesc = ev.volumeRatio >= 1.25 ? "aggressive buyers are dominating the auction" : "buyers are in control";
+  } else if (tone === "BEAR") {
+    controlDesc = ev.volumeRatio >= 1.25 ? "heavy institutional sellers are in firm control" : "sellers are in control";
+  }
+  const state = `${parts.join(" · ")} — ${controlDesc}.`;
+
+  // 5. Flow, Volume, and Gamma behavior
   const flow = FLOW_TEXT[ev.futuresParticipation] ?? "";
-  const vol = ev.volumeRatio >= 1.25 ? ` on ${ev.volumeRatio.toFixed(1)}x volume` : ev.volumeRatio < 0.7 ? " on thin volume" : "";
-  const gex = analysis.netGex < 0 ? "−GEX: moves can accelerate" : "+GEX: expect pinning/mean-reversion";
-  let plan: string;
-  const stretched = a.vwap != null && Math.abs(price - a.vwap) > P.wallZone * 2.5;
-  if (ev.signal) plan = `${ev.signal.grade ?? "A+"} ${ev.signal.dir} live @ ${ev.signal.entry}, SL ${ev.signal.sl}.`;
-  else if (!ev.entriesOpen) plan = "Entry window closed — manage/exit only.";
-  else if (stretched) plan = `Stretched from VWAP — don't chase; wait for retest toward ${r(a.vwap!)}${tone === "BEAR" && a.pdl != null && price < a.pdl ? ` / PDL ${a.pdl}` : tone === "BULL" && a.pdh != null && price > a.pdh ? ` / PDH ${a.pdh}` : ""}.`;
-  else if (ev.loc.ok) plan = `In zone (${ev.loc.label}) — wait for aligned 5m CHoCH/BOS.`;
-  else plan = `No man's land — next levels: Call Wall ${analysis.callWall}, Put Wall ${analysis.putWall}.`;
-  const tactics = `${flow ? flow[0]!.toUpperCase() + flow.slice(1) : ""}${vol}; ${gex}. ${plan}`;
+  const volDesc =
+    ev.volumeRatio >= 1.25
+      ? ` with heavy volume (${ev.volumeRatio.toFixed(1)}x)`
+      : ev.volumeRatio < 0.7
+      ? " on thin volume"
+      : "";
+  const gexDesc =
+    analysis.netGex < 0
+      ? "negative gamma means price moves can accelerate quickly"
+      : "positive gamma means moves are cushioned and prone to mean-reversion";
+
+  // 6. Actionable Natural Language Advice (Tactics)
+  const stretchedDist = a.vwap != null ? price - a.vwap : 0;
+  const isStretchedBull = a.vwap != null && stretchedDist > P.wallZone * 2.5;
+  const isStretchedBear = a.vwap != null && -stretchedDist > P.wallZone * 2.5;
+  const nearCallWall = Math.abs(price - analysis.callWall) <= P.wallZone;
+  const nearPutWall = Math.abs(price - analysis.putWall) <= P.wallZone;
+
+  let advice: string;
+
+  if (ev.signal) {
+    // Scenario 1: Active Live Signal
+    const isBuy = ev.signal.dir === "BUY";
+    advice = isBuy
+      ? `Hey, high-probability ${ev.signal.grade ?? "A+"} BUY trade is live now @ ${ev.signal.entry}. You should be prepared with a BUY option; your risk is strictly protected at ${ev.signal.sl}. Let the trade run toward target ${ev.signal.t1}.`
+      : `Hey, high-probability ${ev.signal.grade ?? "A+"} SELL trade is live now @ ${ev.signal.entry}. You should be prepared with a SELL option; your risk is strictly protected at ${ev.signal.sl}. Let the trade run toward target ${ev.signal.t1}.`;
+  } else if (!ev.entriesOpen) {
+    // Scenario 2: Late-session square-off / entries closed
+    advice = "The entry window is closed for the session. Do not initiate fresh BUY or SELL options now; focus strictly on trailing existing profits or squaring off before market close.";
+  } else if (isStretchedBull) {
+    // Scenario 3A: Overextended to the upside
+    advice = `Buyers have pushed price far ahead of fair value (overstretched above VWAP). Don't chase the rally at these highs—wait for price to pull back toward ${r(a.vwap!)}${a.pdh != null && price > a.pdh ? ` or PDH ${a.pdh}` : ""} before looking for a BUY option.`;
+  } else if (isStretchedBear) {
+    // Scenario 3B: Overextended to the downside
+    advice = `Sellers have slammed price far below fair value (overstretched below VWAP). Avoid shorting at the very bottom—wait for a relief bounce back toward ${r(a.vwap!)}${a.pdl != null && price < a.pdl ? ` or PDL ${a.pdl}` : ""} before seeking a SELL option.`;
+  } else if (nearCallWall) {
+    // Scenario 4A: Testing Call Wall ceiling
+    advice = `Price is testing the major Call Wall ceiling at ${analysis.callWall}. If buyers fail to punch through, be prepared for a SELL rejection; if it breaks out with surging volume, expect a short squeeze rally.`;
+  } else if (nearPutWall) {
+    // Scenario 4B: Testing Put Wall floor
+    advice = `Price is testing the major Put Wall floor at ${analysis.putWall}. If buyers step in with absorption, be prepared for a bounce BUY option; if the floor breaks down, prepare for an aggressive SELL continuation.`;
+  } else if (tone === "BULL") {
+    // Scenario 5: Bullish control
+    if (ev.loc.ok) {
+      advice = `Hey, there are more buyers stepping in and defending ${ev.loc.label}. You should be prepared for a BUY option as soon as the 5-minute candle confirms.`;
+    } else {
+      advice = "Hey, there are more buyers coming in and holding the market up. You should be prepared for a BUY option on the next shallow dip—do not fight this upward trend.";
+    }
+  } else if (tone === "BEAR") {
+    // Scenario 6: Bearish control
+    if (ev.loc.ok) {
+      advice = `Hey, sellers are aggressively rejecting higher prices at ${ev.loc.label}. You should be prepared for a SELL option as soon as the breakdown confirms.`;
+    } else {
+      advice = "Hey, it looks like a SELL environment with aggressive sellers in charge. You should be prepared for a SELL option on any weak bounce—avoid trying to catch the falling knife.";
+    }
+  } else {
+    // Scenario 7: Rangebound / Chop / Neutral
+    if (analysis.netGex < 0) {
+      advice = "Price is coiling in a narrow range under negative gamma. Neither side has broken out yet, but any break will move fast. Keep your hands off the keyboard until a clear breakout occurs.";
+    } else {
+      advice = `The market is rotating in a choppy, indecisive range; positive gamma is pinning price. Stand aside and be patient—wait for price to reach Call Wall ${analysis.callWall} or Put Wall ${analysis.putWall} before taking action.`;
+    }
+  }
+
+  const prefix = flow ? `${flow}${volDesc}; ${gexDesc}. ` : "";
+  const tactics = `${prefix}${advice}`;
 
   return { tone, state, tactics };
 }
