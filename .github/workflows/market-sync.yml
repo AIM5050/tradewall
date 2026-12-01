@@ -2,29 +2,59 @@ name: Market Sync Desk
 
 on:
   schedule:
-    # Runs every 5 minutes from 05:30 UTC to 17:00 UTC, Monday through Friday
-    # 05:30 UTC = 11:00 AM IST
-    # 17:00 UTC = 10:30 PM IST
-    - cron: '*/5 5-17 * * 1-5'
-  workflow_dispatch: # Allows manual trigger from GitHub UI for testing
+    # Runs every 5 minutes from 03:30 UTC (09:00 AM IST) to 18:00 UTC (11:30 PM IST), Monday through Friday
+    - cron: '*/5 3-18 * * 1-5'
+  workflow_dispatch: # Allows manual trigger from GitHub UI anytime for testing
+
+permissions:
+  contents: write # Allows persisting trade state to the market-state branch
 
 jobs:
-  sync:
+  scan:
     runs-on: ubuntu-latest
     steps:
-      - name: Trigger TradeWall Desk Sync
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Fetch persistent state
         run: |
-          # Calculate current UTC hour and minute
+          git fetch origin market-state:market-state 2>/dev/null || true
+          git checkout market-state -- state.json 2>/dev/null || echo "{}" > state.json
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Run Market Scan
+        env:
+          DHAN_CLIENT_ID: ${{ secrets.DHAN_CLIENT_ID }}
+          DHAN_ACCESS_TOKEN: ${{ secrets.DHAN_ACCESS_TOKEN }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID || '693156677,-1004308063589' }}
+        run: |
+          # Verify current time is within Indian trading session (03:30 UTC / 09:00 IST to 18:00 UTC / 23:30 IST)
           HOUR=$(date -u +%H)
           MIN=$(date -u +%M)
           TOTAL_MIN=$(( 10#$HOUR * 60 + 10#$MIN ))
 
-          # Only run between 05:30 UTC (330 min) and 17:00 UTC (1020 min)
-          if [ $TOTAL_MIN -ge 330 ] && [ $TOTAL_MIN -le 1020 ]; then
-            echo "Inside trading window ($HOUR:$MIN UTC / $((TOTAL_MIN + 330)) min IST). Pinging desk sync..."
-            curl -s -X POST \
-              -H "Authorization: Bearer ${{ secrets.ADMIN_PIN }}" \
-              https://tradewall.lovable.app/api/public/jobs/desk-sync
+          if [ $TOTAL_MIN -ge 210 ] && [ $TOTAL_MIN -le 1080 ]; then
+            echo "Inside trading window ($HOUR:$MIN UTC / $((TOTAL_MIN + 330)) min IST). Executing scan..."
+            bun scripts/market-scan.ts
           else
-            echo "Outside trading window ($HOUR:$MIN UTC). Skipping sync."
+            echo "Outside trading window ($HOUR:$MIN UTC). Skipping scan."
           fi
+
+      - name: Persist state to market-state branch
+        run: |
+          git config --global user.name "TradeWall Scanner"
+          git config --global user.email "scanner@tradewall.local"
+          git checkout --orphan temp-state
+          git rm -rf . > /dev/null 2>&1 || true
+          git add state.json
+          git commit -m "chore: update scanner state [skip ci]" || true
+          git branch -D market-state 2>/dev/null || true
+          git branch -m market-state
+          git push -f origin market-state || true
