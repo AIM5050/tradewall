@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "@tanstack/react-router";
-import { BookOpen, Radio, Shield, ChevronDown, Sliders, RefreshCw, Github } from "lucide-react";
+import { BookOpen, Radio, Shield, ChevronDown, Sliders, RefreshCw } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -61,7 +61,7 @@ export function Dashboard() {
 
       const res = await fetch(rawUrl, { headers });
       if (!res.ok) {
-        throw new Error(`GitHub sync failed: ${res.status} ${res.statusText}`);
+        throw new Error(`GitHub sync failed: ${res.status}`);
       }
       const data: RunnerSyncState = await res.json();
       setRunnerState(data);
@@ -86,7 +86,6 @@ export function Dashboard() {
     return () => clearInterval(id);
   }, [settings.githubRepo, settings.githubToken, settings.instrument]);
 
-  // Load local snapshots on instrument change if GitHub state not loaded yet
   useEffect(() => {
     if (runnerState?.snapshots?.[settings.instrument]) {
       setSnapshots(runnerState.snapshots[settings.instrument]);
@@ -117,7 +116,7 @@ export function Dashboard() {
     setSnapshots([]);
   };
 
-  // Active open trade: prioritzes GitHub runner open trade, then local trade
+  // Active open trade: prefers runner open trade, then local trade
   const activeRunnerTrade = runnerState?.openTrades?.[settings.instrument] ?? null;
   const activeLocalTrade = trades.find((t) => t.status === "OPEN" && !t.demo && t.id.startsWith(tradeKey)) ?? null;
   const active = activeRunnerTrade ?? activeLocalTrade;
@@ -153,7 +152,7 @@ export function Dashboard() {
         if (last && last.t >= lastClosedT) alert(last.text, last.kind);
         if (next.status === "CLOSED") {
           toast[next.outcome === "WIN" ? "success" : "error"](
-            `Trade closed: ${next.outcome} (${next.pnlPts?.toFixed(1)} pts)`,
+            `Trade closed: ${next.outcome} (${next.points?.toFixed(1) ?? 0} pts)`,
           );
         }
       }
@@ -259,7 +258,7 @@ export function Dashboard() {
             <Button
               size="sm"
               variant="outline"
-              className="h-8 gap-1.5 font-mono text-xs"
+              className="h-8 gap-1.5 font-mono text-xs border-border bg-background hover:bg-muted"
               onClick={() => setSettingsOpen(true)}
             >
               <Sliders className="h-3.5 w-3.5" />
@@ -276,11 +275,9 @@ export function Dashboard() {
         </div>
       </header>
 
-      {/* Main Workspace Grid */}
+      {/* Main Workspace */}
       <div className="grid flex-1 grid-cols-1 gap-3 p-3 lg:grid-cols-12">
-        {/* Left / Center: Charts & Metrics */}
         <div className="space-y-3 lg:col-span-8 xl:col-span-9">
-          {/* Desk Pulse Natural Language Card */}
           {p && (
             <div className="rounded-lg border border-border bg-card p-3 shadow-sm">
               <div className="flex items-center justify-between pb-2 mb-2 border-b border-border/50">
@@ -299,7 +296,6 @@ export function Dashboard() {
             </div>
           )}
 
-          {/* Candlestick & Indicator Chart */}
           <div className="rounded-lg border border-border bg-card p-3 shadow-sm">
             <PriceChart
               candles={m.candles}
@@ -311,7 +307,6 @@ export function Dashboard() {
             />
           </div>
 
-          {/* Tier 1 & Tier 2 Macro Framework */}
           {ev && (
             <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
               <TierPanel title="TIER 1 · MACRO & GREEKS" ev={ev} profile={profile} />
@@ -320,12 +315,9 @@ export function Dashboard() {
           )}
         </div>
 
-        {/* Right Side Panel: Tabs for Walls, Volume Profile, & 5M Tape */}
         <div className="space-y-3 lg:col-span-4 xl:col-span-3">
-          {/* Active Trade Monitor Card */}
           <TradeMonitor trade={active} ltp={m.ltp ?? closed.at(-1)?.c ?? 0} />
 
-          {/* Side Tabs */}
           <div className="flex rounded-md border border-border bg-muted/40 p-0.5">
             <button
               onClick={() => setSideTab("walls")}
@@ -364,28 +356,37 @@ export function Dashboard() {
 
           {sideTab === "profile" && (
             <div className="space-y-3">
-              <Panel title="AUCTION GAUGE">
-                <AuctionGauge auction={auction} ltp={m.ltp ?? closed.at(-1)?.c ?? 0} />
-              </Panel>
-              <Panel title="VOLUME PROFILE LADDER">
-                <VolumeProfileLadder auction={auction} ltp={m.ltp ?? closed.at(-1)?.c ?? 0} />
-              </Panel>
+              {auction ? (
+                <>
+                  <Panel title="AUCTION GAUGE">
+                    <AuctionGauge a={auction} price={m.ltp ?? closed.at(-1)?.c ?? 0} />
+                  </Panel>
+                  <Panel title="VOLUME PROFILE LADDER">
+                    <VolumeProfileLadder a={auction} price={m.ltp ?? closed.at(-1)?.c ?? 0} />
+                  </Panel>
+                </>
+              ) : (
+                <Panel title="AUCTION PROFILE">
+                  <p className="text-xs text-muted-foreground p-3">Building session profile from closed candles...</p>
+                </Panel>
+              )}
             </div>
           )}
 
           {sideTab === "tape" && (
             <Panel title="5-MINUTE MARKET TAPE">
-              <MarketTapeTable
-                snapshots={snapshots}
-                onClear={handleClearSnapshots}
-                isLiveRecording={true}
-              />
+              <MarketTapeTable snapshots={snapshots} onClear={handleClearSnapshots} />
             </Panel>
           )}
         </div>
       </div>
 
-      <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} />
+      <SettingsDialog
+        open={settingsOpen}
+        onOpenChange={setSettingsOpen}
+        settings={settings}
+        onSave={saveSettings}
+      />
     </div>
   );
 }
