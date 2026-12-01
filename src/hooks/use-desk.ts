@@ -18,7 +18,7 @@ export type Settings = {
   niftyFutSymbol: string;
   instrumentFuts?: Record<string, { futId: string; futSymbol: string }>;
   githubRepo?: string; // e.g. "username/repository"
-  githubToken?: string; // optional personal access token if repo is private
+  githubToken?: string; // optional PAT if repository is private
 };
 
 /** Futures contract configured for the active instrument. */
@@ -70,24 +70,22 @@ export function useJournal() {
   useEffect(() => {
     try {
       const raw = localStorage.getItem(JKEY);
-      if (raw) {
-        setTrades(JSON.parse(raw));
-      } else {
-        const seed = seedJournal();
-        localStorage.setItem(JKEY, JSON.stringify(seed));
-        setTrades(seed);
-      }
+      setTrades(raw ? JSON.parse(raw) : seedJournal());
     } catch {
-      setTrades([]);
+      setTrades(seedJournal());
     }
   }, []);
+  useEffect(() => {
+    if (trades.length) localStorage.setItem(JKEY, JSON.stringify(trades));
+  }, [trades]);
 
-  const upsert = useCallback((trade: Trade) => {
+  const upsert = useCallback((t: Trade) => {
     setTrades((prev) => {
-      const idx = prev.findIndex((t) => t.id === trade.id);
-      const next = idx >= 0 ? prev.map((t, i) => (i === idx ? trade : t)) : [trade, ...prev];
-      localStorage.setItem(JKEY, JSON.stringify(next));
-      return next;
+      const i = prev.findIndex((x) => x.id === t.id);
+      if (i < 0) return [...prev, t];
+      const n = [...prev];
+      n[i] = t;
+      return n;
     });
   }, []);
 
@@ -97,7 +95,9 @@ export function useJournal() {
       const map = new Map<string, Trade>();
       for (const t of prev) map.set(t.id, t);
       for (const t of incoming) map.set(t.id, t);
-      const merged = Array.from(map.values()).sort((a, b) => (b.exitTime ?? b.entryTime) - (a.exitTime ?? a.entryTime));
+      const merged = Array.from(map.values()).sort(
+        (a, b) => (b.closedAt ?? b.openedAt) - (a.closedAt ?? a.openedAt),
+      );
       localStorage.setItem(JKEY, JSON.stringify(merged));
       return merged;
     });
@@ -115,131 +115,177 @@ export type MarketState = {
   candles: Candle[];
   chain: Strike[];
   ltp: number | null;
-  volume: number | null;
+  status: "idle" | "ok" | "error" | "loading";
+  error: string | null;
+  lastUpdate: number | null;
+  nextRefreshIn: number;
+  expiry: string | null;
   serverTrades: Trade[];
-  source: "sim" | "dhan-server" | "dhan-direct";
-  lastFetchAt: number | null;
-  error?: string;
+  tokenSavedAt: number | null;
+  futSymbol: string;
 };
 
-export function useMarket(settings: Settings, profile: InstrumentProfile): MarketState {
-  const [state, setState] = useState<MarketState>({
+const POLL_MS = 60000;
+const SIM_MS = 1500;
+
+export function useMarket(settings: Settings, activeProfile?: InstrumentProfile) {
+  const callCloud = useServerFn(getDeskFeed);
+  const callDirect = useServerFn(dhanDirectFeed);
+  const [m, setM] = useState<MarketState>({
     candles: [],
     chain: [],
     ltp: null,
-    volume: null,
+    status: "loading",
+    error: null,
+    lastUpdate: null,
+    nextRefreshIn: 0,
+    expiry: null,
     serverTrades: [],
-    source: settings.mode === "demo" ? "sim" : settings.mode === "browser" ? "dhan-direct" : "dhan-server",
-    lastFetchAt: null,
+    tokenSavedAt: null,
+    futSymbol: "",
   });
-
-  const simRef = useRef<ReturnType<typeof createSim> | null>(null);
-  const fnFeed = useServerFn(getDeskFeed);
-  const fnDirect = useServerFn(dhanDirectFeed);
+  const nextAt = useRef(0);
 
   useEffect(() => {
-    if (settings.mode !== "demo") {
-      simRef.current = null;
-      return;
-    }
-    const s = createSim(profile.initialPrice, profile);
-    simRef.current = s;
-    const snap = s.snapshot();
-    setState({
-      candles: snap.candles,
-      chain: snap.chain,
-      ltp: snap.ltp,
-      volume: snap.volume,
-      serverTrades: [],
-      source: "sim",
-      lastFetchAt: Date.now(),
-    });
-    const id = setInterval(() => {
-      s.tick();
-      const n = s.snapshot();
-      setState((prev) => ({
-        ...prev,
-        candles: n.candles,
-        chain: n.chain,
-        ltp: n.ltp,
-        volume: n.volume,
-        lastFetchAt: Date.now(),
-      }));
-    }, 2000);
-    return () => clearInterval(id);
-  }, [settings.mode, profile.id]);
+    let alive = true;
+    const profile = activeProfile ?? INSTRUMENTS[settings.instrument as InstrumentId] ?? INSTRUMENTS.CRUDEOIL;
+    const instrumentId = activeProfile?.id ?? settings.instrument;
 
-  useEffect(() => {
-    if (settings.mode !== "live") return;
-    let cancelled = false;
-    const fetchLive = async () => {
-      try {
-        const res = await fnFeed({ data: { instrument: profile.id } });
-        if (cancelled) return;
-        setState({
-          candles: (res.candles as Candle[]) ?? [],
-          chain: (res.chain as Strike[]) ?? [],
-          ltp: res.ltp ?? null,
-          volume: res.volume ?? null,
-          serverTrades: (res.trades as Trade[]) ?? [],
-          source: "dhan-server",
-          lastFetchAt: Date.now(),
-          error: undefined,
+    // 1. DEMO SIMULATION
+    if (settings.mode === "demo") {
+      const sim = createSim(profile.id === "NIFTY" ? 11 : 7, Date.now(), {
+        base: profile.simBase,
+        scale: profile.simScale,
+      });
+      const push = () =>
+        setM({
+          candles: [...sim.candles.map((c) => ({ ...c }))],
+          chain: sim.chain(),
+          ltp: sim.candles.at(-1)!.c,
+          status: "ok",
+          error: null,
+          lastUpdate: Date.now(),
+          nextRefreshIn: SIM_MS,
+          expiry: "SIM",
+          serverTrades: [],
+          tokenSavedAt: null,
+          futSymbol: "",
         });
-      } catch (e) {
-        if (cancelled) return;
-        setState((p) => ({ ...p, error: (e as Error).message }));
-      }
-    };
-    fetchLive();
-    const id = setInterval(fetchLive, 60000);
-    return () => {
-      cancelled = true;
-      clearInterval(id);
-    };
-  }, [settings.mode, profile.id, fnFeed]);
+      push();
+      nextAt.current = Date.now() + SIM_MS;
+      const id = setInterval(() => {
+        sim.step();
+        nextAt.current = Date.now() + SIM_MS;
+        push();
+      }, SIM_MS);
+      return () => clearInterval(id);
+    }
 
-  useEffect(() => {
-    if (settings.mode !== "browser") return;
-    let cancelled = false;
-    const fut = activeFut(settings, profile.id);
-    const fetchDirect = async () => {
-      if (!settings.clientId || !settings.token) {
-        setState((p) => ({ ...p, error: "Missing Client ID or Access Token in Settings" }));
+    // 2. BROWSER DIRECT
+    if (settings.mode === "browser") {
+      const fut = activeFut(settings, instrumentId);
+      if (!settings.clientId || !settings.token || !fut.futId) {
+        setM((p) => ({
+          ...p,
+          status: "error",
+          error: "Browser Direct requires Client ID, Token & Futures ID — configure in Settings",
+          futSymbol: fut.futSymbol,
+        }));
         return;
       }
+
+      const pollDirect = async () => {
+        try {
+          const f = await callDirect({
+            data: {
+              clientId: settings.clientId,
+              token: settings.token,
+              securityId: fut.futId,
+              instrument: instrumentId,
+              profile,
+            },
+          });
+          if (!alive) return;
+          setM((p) => ({
+            ...p,
+            candles: f.candles,
+            chain: f.chain,
+            ltp: f.ltp ?? f.candles.at(-1)?.c ?? null,
+            expiry: f.expiry,
+            status: "ok",
+            error: null,
+            lastUpdate: Date.now(),
+            serverTrades: [],
+            tokenSavedAt: settings.tokenSavedAt,
+            futSymbol: fut.futSymbol,
+          }));
+        } catch (e) {
+          if (alive) {
+            setM((p) => ({
+              ...p,
+              status: "error",
+              error: e instanceof Error ? e.message : String(e),
+            }));
+          }
+        }
+      };
+
+      setM((p) => ({ ...p, status: "loading", candles: [], chain: [], expiry: null }));
+      pollDirect();
+      nextAt.current = Date.now() + POLL_MS;
+      const id = setInterval(() => {
+        nextAt.current = Date.now() + POLL_MS;
+        pollDirect();
+      }, POLL_MS);
+      return () => {
+        alive = false;
+        clearInterval(id);
+      };
+    }
+
+    // 3. CLOUD SYNC
+    const poll = async () => {
       try {
-        const res = await fnDirect({
-          data: {
-            clientId: settings.clientId,
-            token: settings.token,
-            profile,
-            securityId: fut.futId || undefined,
-          },
-        });
-        if (cancelled) return;
-        setState({
-          candles: (res.candles as Candle[]) ?? [],
-          chain: (res.chain as Strike[]) ?? [],
-          ltp: res.ltp ?? null,
-          volume: res.volume ?? null,
-          serverTrades: [],
-          source: "dhan-direct",
-          lastFetchAt: Date.now(),
-          error: undefined,
-        });
+        const f = await callCloud({ data: { instrument: instrumentId } });
+        if (!alive) return;
+        const err = f.paused ?? (!f.configured ? `Live feed not configured — set Dhan details for ${profile.label} on the Admin page` : f.status === "error" ? f.error : null);
+        setM((p) => ({
+          ...p,
+          candles: f.candles,
+          chain: f.chain,
+          ltp: f.ltp ?? f.candles.at(-1)?.c ?? null,
+          expiry: f.expiry,
+          status: err && !f.candles.length ? "error" : "ok",
+          error: err,
+          lastUpdate: f.updatedAt ? Date.parse(f.updatedAt) : null,
+          serverTrades: f.trades,
+          tokenSavedAt: f.tokenSavedAt ? Date.parse(f.tokenSavedAt) : null,
+          futSymbol: f.futSymbol,
+        }));
       } catch (e) {
-        if (cancelled) return;
-        setState((p) => ({ ...p, error: (e as Error).message }));
+        if (alive) setM((p) => ({ ...p, status: "error", error: e instanceof Error ? e.message : String(e) }));
       }
     };
-    fetchDirect();
-    const id = setInterval(fetchDirect, 60000);
+    setM((p) => ({ ...p, status: "loading", candles: [], chain: [], expiry: null }));
+    poll();
+    nextAt.current = Date.now() + POLL_MS;
+    const id = setInterval(() => {
+      nextAt.current = Date.now() + POLL_MS;
+      poll();
+    }, POLL_MS);
     return () => {
-      cancelled = true;
+      alive = false;
       clearInterval(id);
     };
-  }, [settings.mode, settings.clientId, settings.token, profile.id, settings.instrumentFuts, fnDirect]);
+  }, [settings.mode, settings.instrument, settings.clientId, settings.token, settings.futId, settings.niftyFutId, JSON.stringify(settings.instrumentFuts), activeProfile?.id, callCloud, callDirect]);
 
-  return state;
+  useEffect(() => {
+    const id = setInterval(() => {
+      const rem = Math.max(0, nextAt.current - Date.now());
+      setM((p) => (p.nextRefreshIn === rem ? p : { ...p, nextRefreshIn: rem }));
+    }, 250);
+    return () => clearInterval(id);
+  }, []);
+
+  return m;
 }
