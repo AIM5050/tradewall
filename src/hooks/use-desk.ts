@@ -17,6 +17,8 @@ export type Settings = {
   niftyFutId: string;
   niftyFutSymbol: string;
   instrumentFuts?: Record<string, { futId: string; futSymbol: string }>;
+  githubRepo?: string; // e.g. "username/repository"
+  githubToken?: string; // optional personal access token if repo is private
 };
 
 /** Futures contract configured for the active instrument. */
@@ -30,7 +32,7 @@ export function activeFut(s: Settings, instrumentId?: string) {
 const SKEY = "mcx-desk-settings";
 const JKEY = "mcx-desk-journal";
 const DEFAULT: Settings = {
-  mode: "demo",
+  mode: "browser",
   clientId: "",
   token: "",
   tokenSavedAt: null,
@@ -40,6 +42,8 @@ const DEFAULT: Settings = {
   niftyFutId: "",
   niftyFutSymbol: "",
   instrumentFuts: {},
+  githubRepo: "",
+  githubToken: "",
 };
 
 export function useSettings() {
@@ -58,40 +62,7 @@ export function useSettings() {
 }
 
 function seedJournal(): Trade[] {
-  const now = Date.now();
-  const rows: [string, number, number, number, number, number, boolean][] = [
-    ["BUY", 5852, 5838, 5873, 5950, 5950, true],
-    ["SELL", 6042, 6056, 6021, 5950, 6056, false],
-    ["BUY", 5866, 5855, 5882, 5950, 5866, true],
-    ["SELL", 6031, 6046, 6009, 5950, 5975, true],
-    ["BUY", 5848, 5835, 5868, 5900, 5835, false],
-    ["BUY", 5871, 5859, 5889, 5950, 5925, true],
-    ["SELL", 6055, 6068, 6036, 6000, 6000, true],
-    ["SELL", 6020, 6033, 6000, 5950, 6033, false],
-    ["BUY", 5859, 5846, 5878, 5940, 5940, true],
-    ["BUY", 5880, 5868, 5898, 5950, 5880, true],
-    ["SELL", 6048, 6061, 6029, 5980, 6010, true],
-    ["BUY", 5845, 5832, 5864, 5925, 5832, false],
-  ];
-  const setups = ["5m CHoCH ↑ @ Put Wall 5850", "5m BOS ↓ @ Call Wall 6050", "5m BOS ↑ @ 15m BULL FVG", "5m CHoCH ↓ @ 15m BEAR FVG"];
-  return rows.map(([dir, entry, sl, t1, t2, exit, t1Hit], i) => {
-    const sig: Parameters<typeof openTrade>[0] = {
-      dir: dir as "BUY" | "SELL",
-      entry,
-      sl,
-      t1,
-      t2,
-      risk: Math.abs(entry - sl),
-      setup: setups[(dir === "BUY" ? 0 : 1) + (i % 2) * 2]!,
-      setupType: "STRUCTURE_CONTINUATION",
-      confidence: 72,
-      grade: "A+",
-      evidence: ["Demo journal example"],
-    };
-    const opened = now - (rows.length - i) * 86400000 * 0.8;
-    const tr = { ...openTrade(sig, opened), t1Hit, demo: true, sl: t1Hit ? entry : sl };
-    return closeTrade(tr, exit, opened + (25 + i * 9) * 60000, exit === sl ? "Structural stop loss hit" : t1Hit && exit === entry ? "Breakeven stop hit" : "Target reached");
-  });
+  return [];
 }
 
 export function useJournal() {
@@ -99,174 +70,176 @@ export function useJournal() {
   useEffect(() => {
     try {
       const raw = localStorage.getItem(JKEY);
-      setTrades(raw ? JSON.parse(raw) : seedJournal());
+      if (raw) {
+        setTrades(JSON.parse(raw));
+      } else {
+        const seed = seedJournal();
+        localStorage.setItem(JKEY, JSON.stringify(seed));
+        setTrades(seed);
+      }
     } catch {
-      setTrades(seedJournal());
+      setTrades([]);
     }
   }, []);
-  useEffect(() => {
-    if (trades.length) localStorage.setItem(JKEY, JSON.stringify(trades));
-  }, [trades]);
-  const upsert = useCallback((t: Trade) => {
+
+  const upsert = useCallback((trade: Trade) => {
     setTrades((prev) => {
-      const i = prev.findIndex((x) => x.id === t.id);
-      if (i < 0) return [...prev, t];
-      const n = [...prev];
-      n[i] = t;
-      return n;
+      const idx = prev.findIndex((t) => t.id === trade.id);
+      const next = idx >= 0 ? prev.map((t, i) => (i === idx ? trade : t)) : [trade, ...prev];
+      localStorage.setItem(JKEY, JSON.stringify(next));
+      return next;
     });
   }, []);
+
+  const mergeTrades = useCallback((incoming: Trade[]) => {
+    if (!incoming || !incoming.length) return;
+    setTrades((prev) => {
+      const map = new Map<string, Trade>();
+      for (const t of prev) map.set(t.id, t);
+      for (const t of incoming) map.set(t.id, t);
+      const merged = Array.from(map.values()).sort((a, b) => (b.exitTime ?? b.entryTime) - (a.exitTime ?? a.entryTime));
+      localStorage.setItem(JKEY, JSON.stringify(merged));
+      return merged;
+    });
+  }, []);
+
   const clear = useCallback(() => {
     localStorage.removeItem(JKEY);
     setTrades([]);
   }, []);
-  return { trades, upsert, clear };
+
+  return { trades, upsert, mergeTrades, clear };
 }
 
 export type MarketState = {
   candles: Candle[];
   chain: Strike[];
   ltp: number | null;
-  status: "idle" | "ok" | "error" | "loading";
-  error: string | null;
-  lastUpdate: number | null;
-  nextRefreshIn: number;
-  expiry: string | null;
+  volume: number | null;
   serverTrades: Trade[];
-  tokenSavedAt: number | null;
-  futSymbol: string;
+  source: "sim" | "dhan-server" | "dhan-direct";
+  lastFetchAt: number | null;
+  error?: string;
 };
 
-const POLL_MS = 60000;
-const SIM_MS = 1500;
-
-export function useMarket(settings: Settings, activeProfile?: InstrumentProfile) {
-  const callCloud = useServerFn(getDeskFeed);
-  const callDirect = useServerFn(dhanDirectFeed);
-  const [m, setM] = useState<MarketState>({
-    candles: [], chain: [], ltp: null, status: "loading", error: null, lastUpdate: null, nextRefreshIn: 0, expiry: null, serverTrades: [], tokenSavedAt: null, futSymbol: "",
+export function useMarket(settings: Settings, profile: InstrumentProfile): MarketState {
+  const [state, setState] = useState<MarketState>({
+    candles: [],
+    chain: [],
+    ltp: null,
+    volume: null,
+    serverTrades: [],
+    source: settings.mode === "demo" ? "sim" : settings.mode === "browser" ? "dhan-direct" : "dhan-server",
+    lastFetchAt: null,
   });
-  const nextAt = useRef(0);
+
+  const simRef = useRef<ReturnType<typeof createSim> | null>(null);
+  const fnFeed = useServerFn(getDeskFeed);
+  const fnDirect = useServerFn(dhanDirectFeed);
 
   useEffect(() => {
-    let alive = true;
-    const profile = activeProfile ?? INSTRUMENTS[settings.instrument as InstrumentId] ?? INSTRUMENTS.CRUDEOIL;
-    const instrumentId = activeProfile?.id ?? settings.instrument;
-
-    // 1. DEMO SIMULATION
-    if (settings.mode === "demo") {
-      const sim = createSim(profile.id === "NIFTY" ? 11 : 7, Date.now(), { base: profile.simBase, scale: profile.simScale });
-      const push = () =>
-        setM({ candles: [...sim.candles.map((c) => ({ ...c }))], chain: sim.chain(), ltp: sim.candles.at(-1)!.c, status: "ok", error: null, lastUpdate: Date.now(), nextRefreshIn: SIM_MS, expiry: "SIM", serverTrades: [], tokenSavedAt: null, futSymbol: "" });
-      push();
-      nextAt.current = Date.now() + SIM_MS;
-      const id = setInterval(() => {
-        sim.step();
-        nextAt.current = Date.now() + SIM_MS;
-        push();
-      }, SIM_MS);
-      return () => clearInterval(id);
+    if (settings.mode !== "demo") {
+      simRef.current = null;
+      return;
     }
+    const s = createSim(profile.initialPrice, profile);
+    simRef.current = s;
+    const snap = s.snapshot();
+    setState({
+      candles: snap.candles,
+      chain: snap.chain,
+      ltp: snap.ltp,
+      volume: snap.volume,
+      serverTrades: [],
+      source: "sim",
+      lastFetchAt: Date.now(),
+    });
+    const id = setInterval(() => {
+      s.tick();
+      const n = s.snapshot();
+      setState((prev) => ({
+        ...prev,
+        candles: n.candles,
+        chain: n.chain,
+        ltp: n.ltp,
+        volume: n.volume,
+        lastFetchAt: Date.now(),
+      }));
+    }, 2000);
+    return () => clearInterval(id);
+  }, [settings.mode, profile.id]);
 
-    // 2. BROWSER DIRECT (Stateless live Dhan call, 0 database run credits)
-    if (settings.mode === "browser") {
-      const fut = activeFut(settings, instrumentId);
-      if (!settings.clientId || !settings.token || !fut.futId) {
-        setM((p) => ({
-          ...p,
-          status: "error",
-          error: "Browser Direct requires Client ID, Token & Futures ID — configure in Settings (gear icon)",
-          futSymbol: fut.futSymbol,
-        }));
-        return;
-      }
-
-      const pollDirect = async () => {
-        try {
-          const f = await callDirect({
-            data: {
-              clientId: settings.clientId,
-              token: settings.token,
-              securityId: fut.futId,
-              instrument: instrumentId,
-              profile,
-            },
-          });
-          if (!alive) return;
-          setM((p) => ({
-            ...p,
-            candles: f.candles,
-            chain: f.chain,
-            ltp: f.ltp ?? f.candles.at(-1)?.c ?? null,
-            expiry: f.expiry,
-            status: "ok",
-            error: null,
-            lastUpdate: Date.now(),
-            serverTrades: [],
-            tokenSavedAt: settings.tokenSavedAt,
-            futSymbol: fut.futSymbol,
-          }));
-        } catch (e) {
-          if (alive) {
-            setM((p) => ({
-              ...p,
-              status: "error",
-              error: e instanceof Error ? e.message : String(e),
-            }));
-          }
-        }
-      };
-
-      setM((p) => ({ ...p, status: "loading", candles: [], chain: [], expiry: null }));
-      pollDirect();
-      nextAt.current = Date.now() + POLL_MS;
-      const id = setInterval(() => {
-        nextAt.current = Date.now() + POLL_MS;
-        pollDirect();
-      }, POLL_MS);
-      return () => {
-        alive = false;
-        clearInterval(id);
-      };
-    }
-
-    // 3. CLOUD SYNC (Shared database feed)
-    const poll = async () => {
+  useEffect(() => {
+    if (settings.mode !== "live") return;
+    let cancelled = false;
+    const fetchLive = async () => {
       try {
-        const f = await callCloud({ data: { instrument: instrumentId } });
-        if (!alive) return;
-        const err = f.paused ?? (!f.configured ? `Live feed not configured — set Dhan details for ${profile.label} on the Admin page` : f.status === "error" ? f.error : null);
-        setM((p) => ({
-          ...p,
-          candles: f.candles, chain: f.chain, ltp: f.ltp ?? f.candles.at(-1)?.c ?? null, expiry: f.expiry,
-          status: err && !f.candles.length ? "error" : "ok", error: err,
-          lastUpdate: f.updatedAt ? Date.parse(f.updatedAt) : null,
-          serverTrades: f.trades, tokenSavedAt: f.tokenSavedAt ? Date.parse(f.tokenSavedAt) : null, futSymbol: f.futSymbol,
-        }));
+        const res = await fnFeed({ data: { instrument: profile.id } });
+        if (cancelled) return;
+        setState({
+          candles: (res.candles as Candle[]) ?? [],
+          chain: (res.chain as Strike[]) ?? [],
+          ltp: res.ltp ?? null,
+          volume: res.volume ?? null,
+          serverTrades: (res.trades as Trade[]) ?? [],
+          source: "dhan-server",
+          lastFetchAt: Date.now(),
+          error: undefined,
+        });
       } catch (e) {
-        if (alive) setM((p) => ({ ...p, status: "error", error: e instanceof Error ? e.message : String(e) }));
+        if (cancelled) return;
+        setState((p) => ({ ...p, error: (e as Error).message }));
       }
     };
-    setM((p) => ({ ...p, status: "loading", candles: [], chain: [], expiry: null }));
-    poll();
-    nextAt.current = Date.now() + POLL_MS;
-    const id = setInterval(() => {
-      nextAt.current = Date.now() + POLL_MS;
-      poll();
-    }, POLL_MS);
+    fetchLive();
+    const id = setInterval(fetchLive, 60000);
     return () => {
-      alive = false;
+      cancelled = true;
       clearInterval(id);
     };
-  }, [settings.mode, settings.instrument, settings.clientId, settings.token, settings.futId, settings.niftyFutId, JSON.stringify(settings.instrumentFuts), activeProfile?.id, callCloud, callDirect]);
+  }, [settings.mode, profile.id, fnFeed]);
 
   useEffect(() => {
-    const id = setInterval(() => {
-      const rem = Math.max(0, nextAt.current - Date.now());
-      setM((p) => (p.nextRefreshIn === rem ? p : { ...p, nextRefreshIn: rem }));
-    }, 250);
-    return () => clearInterval(id);
-  }, []);
+    if (settings.mode !== "browser") return;
+    let cancelled = false;
+    const fut = activeFut(settings, profile.id);
+    const fetchDirect = async () => {
+      if (!settings.clientId || !settings.token) {
+        setState((p) => ({ ...p, error: "Missing Client ID or Access Token in Settings" }));
+        return;
+      }
+      try {
+        const res = await fnDirect({
+          data: {
+            clientId: settings.clientId,
+            token: settings.token,
+            profile,
+            securityId: fut.futId || undefined,
+          },
+        });
+        if (cancelled) return;
+        setState({
+          candles: (res.candles as Candle[]) ?? [],
+          chain: (res.chain as Strike[]) ?? [],
+          ltp: res.ltp ?? null,
+          volume: res.volume ?? null,
+          serverTrades: [],
+          source: "dhan-direct",
+          lastFetchAt: Date.now(),
+          error: undefined,
+        });
+      } catch (e) {
+        if (cancelled) return;
+        setState((p) => ({ ...p, error: (e as Error).message }));
+      }
+    };
+    fetchDirect();
+    const id = setInterval(fetchDirect, 60000);
+    return () => {
+      cancelled = true;
+      clearInterval(id);
+    };
+  }, [settings.mode, settings.clientId, settings.token, profile.id, settings.instrumentFuts, fnDirect]);
 
-  return m;
+  return state;
 }
