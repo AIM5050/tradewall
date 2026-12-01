@@ -17,8 +17,8 @@ export type Settings = {
   niftyFutId: string;
   niftyFutSymbol: string;
   instrumentFuts?: Record<string, { futId: string; futSymbol: string }>;
-  githubRepo?: string; // e.g. "username/repository"
-  githubToken?: string; // optional PAT if repository is private
+  githubRepo?: string;
+  githubToken?: string;
 };
 
 /** Futures contract configured for the active instrument. */
@@ -42,7 +42,7 @@ const DEFAULT: Settings = {
   niftyFutId: "",
   niftyFutSymbol: "",
   instrumentFuts: {},
-  githubRepo: "",
+  githubRepo: "AIM5050/tradewall",
   githubToken: "",
 };
 
@@ -51,7 +51,14 @@ export function useSettings() {
   useEffect(() => {
     try {
       const raw = localStorage.getItem(SKEY);
-      if (raw) setS({ ...DEFAULT, ...JSON.parse(raw) });
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        setS({
+          ...DEFAULT,
+          ...parsed,
+          githubRepo: parsed.githubRepo || DEFAULT.githubRepo,
+        });
+      }
     } catch {}
   }, []);
   const save = useCallback((n: Settings) => {
