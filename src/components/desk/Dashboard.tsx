@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "@tanstack/react-router";
-import { BookOpen, Radio, Shield, ChevronDown, Sliders, RefreshCw } from "lucide-react";
+import { BookOpen, ChevronDown, Sliders, RefreshCw, TrendingUp } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -9,7 +9,7 @@ import { useJournal, useMarket, useSettings } from "@/hooks/use-desk";
 import { INSTRUMENTS, type InstrumentProfile } from "@/lib/instruments";
 import { builtinProfile } from "@/lib/instrument-row";
 import { PriceChart } from "./PriceChart";
-import { Panel, TierPanel, TradeMonitor, WallMap } from "./Widgets";
+import { TierPanel, TradeMonitor, WallMap } from "./Widgets";
 import { AuctionGauge, VolumeProfileLadder, useSessionAuction } from "./Auction";
 import { SettingsDialog } from "./SettingsDialog";
 import { MarketTapeTable } from "./MarketTapeTable";
@@ -117,7 +117,8 @@ export function Dashboard() {
   };
 
   const activeRunnerTrade = runnerState?.openTrades?.[settings.instrument] ?? null;
-  const activeLocalTrade = trades.find((t) => t.status === "OPEN" && !t.demo && t.id.startsWith(tradeKey)) ?? null;
+  const activeLocalTrade =
+    trades.find((t) => t.status === "OPEN" && !t.demo && t.id.startsWith(tradeKey)) ?? null;
   const active = activeRunnerTrade ?? activeLocalTrade;
 
   const processed = useRef<number | null>(null);
@@ -172,10 +173,33 @@ export function Dashboard() {
   const allRunnerOpenTrades = Object.entries(runnerState?.openTrades ?? {});
   const currentPrice = m.ltp ?? closed.at(-1)?.c ?? 0;
 
+  // Prices for all commodities (from current feed or runner's latest snapshot)
+  const commodityPrices = useMemo(() => {
+    const prices: Record<string, number | null> = {};
+    for (const id of enabledIds) {
+      if (id === settings.instrument && currentPrice > 0) {
+        prices[id] = currentPrice;
+      } else {
+        const runnerSnap = runnerState?.snapshots?.[id]?.at(-1);
+        if (runnerSnap?.price) {
+          prices[id] = runnerSnap.price;
+        } else {
+          const localSnap = getLocalSnapshots(id)?.at(-1);
+          prices[id] = localSnap?.price ?? null;
+        }
+      }
+    }
+    return prices;
+  }, [settings.instrument, currentPrice, runnerState]);
+
+  // Session day high & low for active commodity
+  const sessionHigh = closed.length ? Math.max(...closed.map((c) => c.h)) : currentPrice;
+  const sessionLow = closed.length ? Math.min(...closed.map((c) => c.l)) : currentPrice;
+
   return (
     <div className="flex min-h-screen flex-col bg-background text-foreground">
       {/* Top Header */}
-      <header className="sticky top-0 z-30 border-b border-border bg-card/95 backdrop-blur px-4 py-2.5">
+      <header className="sticky top-0 z-30 border-b border-border bg-card/95 backdrop-blur px-4 py-2">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
             <div className="flex items-center gap-2">
@@ -183,7 +207,7 @@ export function Dashboard() {
               <span className="rounded bg-primary/10 px-1.5 py-0.5 font-mono text-[10px] font-bold text-primary">DESK</span>
             </div>
 
-            {/* Instrument Dropdown */}
+            {/* Instrument Dropdown with Live Price */}
             <div className="relative">
               <select
                 value={settings.instrument}
@@ -192,15 +216,28 @@ export function Dashboard() {
               >
                 {enabledIds.map((id) => {
                   const inst = INSTRUMENTS[id as keyof typeof INSTRUMENTS];
+                  const price = commodityPrices[id];
                   return (
                     <option key={id} value={id}>
-                      {inst?.label ?? id}
+                      {inst?.label ?? id} {price ? `(₹${price.toLocaleString("en-IN")})` : ""}
                     </option>
                   );
                 })}
               </select>
               <ChevronDown className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
             </div>
+
+            {/* Prominent Active Commodity LTP Display */}
+            {currentPrice > 0 && (
+              <div className="flex items-center gap-2 rounded bg-muted/50 border border-border/80 px-2.5 py-0.5 font-mono">
+                <span className="text-xs font-bold text-foreground">
+                  ₹{currentPrice.toLocaleString("en-IN", { minimumFractionDigits: currentPrice < 1000 ? 2 : 1, maximumFractionDigits: 2 })}
+                </span>
+                <span className="text-[10px] text-muted-foreground hidden sm:inline">
+                  H: {sessionHigh} · L: {sessionLow}
+                </span>
+              </div>
+            )}
 
             {/* Mode Indicator */}
             <span
@@ -219,7 +256,7 @@ export function Dashboard() {
             {/* Runner Open Trades Ribbon */}
             {allRunnerOpenTrades.length > 0 && (
               <div className="hidden sm:flex items-center gap-2 pl-2 border-l border-border">
-                <span className="font-mono text-[10px] text-muted-foreground">RUNNER ACTIVE:</span>
+                <span className="font-mono text-[10px] text-muted-foreground">RUNNER:</span>
                 {allRunnerOpenTrades.map(([instId, tr]) => (
                   <button
                     key={instId}
@@ -273,6 +310,52 @@ export function Dashboard() {
         </div>
       </header>
 
+      {/* ALL COMMODITIES & INSTRUMENTS TICKER RIBBON (LTP BAR) */}
+      <div className="border-b border-border bg-card/60 backdrop-blur px-4 py-1.5 overflow-x-auto scrollbar-none">
+        <div className="flex items-center gap-2 min-w-max">
+          <span className="flex items-center gap-1 text-[10px] font-mono text-muted-foreground uppercase font-bold mr-1">
+            <TrendingUp className="h-3 w-3 text-primary" />
+            LTP:
+          </span>
+          {enabledIds.map((id) => {
+            const inst = INSTRUMENTS[id as keyof typeof INSTRUMENTS];
+            const price = commodityPrices[id];
+            const isSelected = settings.instrument === id;
+            const hasTrade = runnerState?.openTrades?.[id];
+
+            return (
+              <button
+                key={id}
+                onClick={() => saveSettings({ ...settings, instrument: id as any })}
+                className={cn(
+                  "flex items-center gap-2 rounded px-2.5 py-1 font-mono text-xs transition border cursor-pointer",
+                  isSelected
+                    ? "bg-primary/15 text-primary border-primary/50 font-bold shadow-sm"
+                    : "bg-background/80 text-foreground border-border hover:bg-muted/80"
+                )}
+              >
+                <span className="text-[11px] font-semibold">{inst?.label ?? id}</span>
+                <span className="font-bold">
+                  {price != null
+                    ? `₹${price.toLocaleString("en-IN", { minimumFractionDigits: price < 1000 ? 2 : 1, maximumFractionDigits: 2 })}`
+                    : "—"}
+                </span>
+                {hasTrade && (
+                  <span
+                    className={cn(
+                      "rounded px-1 text-[9px] font-bold uppercase",
+                      hasTrade.dir === "BUY" ? "bg-emerald-500/20 text-emerald-400" : "bg-rose-500/20 text-rose-400"
+                    )}
+                  >
+                    {hasTrade.dir}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
       {/* Main Workspace */}
       <div className="grid flex-1 grid-cols-1 gap-3 p-3 lg:grid-cols-12">
         <div className="space-y-3 lg:col-span-8 xl:col-span-9">
@@ -295,11 +378,7 @@ export function Dashboard() {
           )}
 
           <div className="rounded-lg border border-border bg-card p-3 shadow-sm">
-            <PriceChart
-              candles={m.candles}
-              ev={ev}
-              trade={active}
-            />
+            <PriceChart candles={m.candles} ev={ev} trade={active} />
           </div>
 
           {ev && (
@@ -317,7 +396,9 @@ export function Dashboard() {
               onClick={() => setSideTab("walls")}
               className={cn(
                 "flex-1 rounded py-1 font-mono text-xs font-bold transition",
-                sideTab === "walls" ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground"
+                sideTab === "walls"
+                  ? "bg-background text-foreground shadow-sm"
+                  : "text-muted-foreground hover:text-foreground"
               )}
             >
               Walls
@@ -326,7 +407,9 @@ export function Dashboard() {
               onClick={() => setSideTab("profile")}
               className={cn(
                 "flex-1 rounded py-1 font-mono text-xs font-bold transition",
-                sideTab === "profile" ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground"
+                sideTab === "profile"
+                  ? "bg-background text-foreground shadow-sm"
+                  : "text-muted-foreground hover:text-foreground"
               )}
             >
               Auction
@@ -335,56 +418,41 @@ export function Dashboard() {
               onClick={() => setSideTab("tape")}
               className={cn(
                 "flex-1 rounded py-1 font-mono text-xs font-bold transition",
-                sideTab === "tape" ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground"
+                sideTab === "tape"
+                  ? "bg-background text-foreground shadow-sm"
+                  : "text-muted-foreground hover:text-foreground"
               )}
             >
-              5m Tape
+              5M Tape
             </button>
             <button
               onClick={() => setSideTab("reversals")}
               className={cn(
                 "flex-1 rounded py-1 font-mono text-xs font-bold transition",
-                sideTab === "reversals" ? "bg-primary/20 text-primary border border-primary/30 shadow-sm" : "text-muted-foreground hover:text-foreground"
+                sideTab === "reversals"
+                  ? "bg-background text-primary shadow-sm"
+                  : "text-muted-foreground hover:text-foreground"
               )}
             >
               Reversals ⚡
             </button>
           </div>
 
-          {sideTab === "walls" && ev && (
-            <Panel title="OPTION WALL MAP">
-              <WallMap ev={ev} />
-            </Panel>
-          )}
-
+          {sideTab === "walls" && ev && <WallMap ev={ev} />}
           {sideTab === "profile" && (
             <div className="space-y-3">
-              {auction ? (
-                <>
-                  <Panel title="AUCTION GAUGE">
-                    <AuctionGauge a={auction} price={currentPrice} />
-                  </Panel>
-                  <Panel title="VOLUME PROFILE LADDER">
-                    <VolumeProfileLadder a={auction} price={currentPrice} />
-                  </Panel>
-                </>
-              ) : (
-                <Panel title="AUCTION PROFILE">
-                  <p className="text-xs text-muted-foreground p-3">Building session profile from closed candles...</p>
-                </Panel>
-              )}
+              <AuctionGauge a={auction} price={currentPrice} />
+              <VolumeProfileLadder a={auction} price={currentPrice} />
             </div>
           )}
-
           {sideTab === "tape" && (
-            <Panel title="5-MINUTE MARKET TAPE">
-              <MarketTapeTable snapshots={snapshots} onClear={handleClearSnapshots} />
-            </Panel>
+            <MarketTapeTable
+              snapshots={snapshots}
+              instrument={settings.instrument}
+              onClear={handleClearSnapshots}
+            />
           )}
-
-          {sideTab === "reversals" && ev && (
-            <ReversalRadar ev={ev} />
-          )}
+          {sideTab === "reversals" && ev && <ReversalRadar ev={ev} />}
         </div>
       </div>
 
