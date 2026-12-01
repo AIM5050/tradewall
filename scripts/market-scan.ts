@@ -2,12 +2,13 @@
  * Standalone 5-Minute Market Scanner for GitHub Actions
  * Runs completely without a database.
  *
- * 1. Reads state from state.json (open trades, last processed candle timestamps, cached futures IDs)
+ * 1. Reads state from state.json (open trades, 5m snapshots, futures IDs)
  * 2. Fetches live 5m candles + option chain from Dhan v2
  * 3. Evaluates pure TradeWall strategy engine (A+/AAA+ confluence gates)
- * 4. Tracks open trades (breakeven ratchet, trailing SL, T1 partial profit, T2 exit, EOD square-off)
- * 5. Sends instant alerts to Telegram (Personal + Group)
- * 6. Saves state back to state.json
+ * 4. Records continuous 5M Option Tape snapshots (ATM ±5 strikes, GEX, POC)
+ * 5. Tracks open trades (breakeven ratchet, trailing SL, T1 partial profit, T2 exit, EOD square-off)
+ * 6. Sends instant alerts to Telegram (Personal + Group)
+ * 7. Saves state back to state.json
  */
 
 import { readFileSync, writeFileSync, existsSync } from "node:fs";
@@ -18,12 +19,14 @@ import { isInSessionFor, squareOffDueFor } from "../src/lib/session";
 import { dhanRequest } from "../src/lib/dhan-core";
 import { DEFAULT_FLAGS } from "../src/lib/instrument-row";
 import { M5, type Candle, type Strike } from "../src/lib/sim";
+import { extractMarketSnapshot, type MarketTapeSnapshot } from "../src/lib/snapshots";
 
 interface RunnerState {
   lastClosedT: Record<string, number>;
   openTrades: Record<string, Trade>;
   futScrips: Record<string, { id: string; symbol: string; expiry: string }>;
   closedTrades: Trade[];
+  snapshots: Record<string, MarketTapeSnapshot[]>;
 }
 
 const STATE_FILE = resolve(process.cwd(), "state.json");
@@ -37,61 +40,58 @@ function loadState(): RunnerState {
         openTrades: data.openTrades ?? {},
         futScrips: data.futScrips ?? {},
         closedTrades: data.closedTrades ?? [],
+        snapshots: data.snapshots ?? {},
       };
     } catch (e) {
       console.warn("Could not parse state.json, initializing fresh state:", e);
     }
   }
-  return { lastClosedT: {}, openTrades: {}, futScrips: {}, closedTrades: [] };
+  return { lastClosedT: {}, openTrades: {}, futScrips: {}, closedTrades: [], snapshots: {} };
 }
 
-function saveState(state: RunnerState) {
-  // Retain only last 50 closed trades to keep state.json compact
-  if (state.closedTrades.length > 50) {
-    state.closedTrades = state.closedTrades.slice(-50);
+function saveState(s: RunnerState) {
+  // Cap history to keep state.json compact
+  s.closedTrades = s.closedTrades.slice(-50);
+  for (const k of Object.keys(s.snapshots)) {
+    s.snapshots[k] = (s.snapshots[k] ?? []).slice(-150);
   }
-  writeFileSync(STATE_FILE, JSON.stringify(state, null, 2), "utf-8");
-  console.log("State successfully written to state.json");
+  writeFileSync(STATE_FILE, JSON.stringify(s, null, 2), "utf-8");
 }
 
 async function sendTelegram(botToken: string, chatIds: string[], html: string) {
   for (const chatId of chatIds) {
     try {
-      const res = await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+      const url = `https://api.telegram.org/bot${botToken}/sendMessage`;
+      const res = await fetch(url, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          chat_id: chatId.trim(),
+          chat_id: chatId,
           text: html,
           parse_mode: "HTML",
           disable_web_page_preview: true,
         }),
       });
       if (!res.ok) {
-        const txt = await res.text();
-        console.error(`Telegram to ${chatId} failed [${res.status}]: ${txt}`);
-      } else {
-        console.log(`Telegram alert delivered to ${chatId}`);
+        const errText = await res.text();
+        console.error(`Telegram send failed for chat ${chatId}:`, res.status, errText);
       }
-    } catch (err) {
-      console.error(`Error sending Telegram to ${chatId}:`, err);
+    } catch (e) {
+      console.error(`Telegram fetch error for chat ${chatId}:`, e);
     }
   }
 }
 
-function fmtTradeAlert(tr: Trade, header: string): string {
-  const symbol = tr.instrument ?? "INSTRUMENT";
+function fmtTradeAlert(tr: Trade, headline: string): string {
   const icon = tr.dir === "BUY" ? "🟢" : "🔴";
-  const gradeIcon = tr.grade === "AAA+" ? "🏆" : "⭐";
+  const pts = tr.pnlPts != null ? ` · P&L: <b>${tr.pnlPts > 0 ? "+" : ""}${tr.pnlPts.toFixed(1)} pts</b>` : "";
   return (
-    `<b>${header}</b>\n\n` +
-    `${icon} <b>${symbol} · ${tr.dir}</b> (${gradeIcon} <b>${tr.grade}</b> · ${tr.confidence}%)\n` +
-    `📌 Setup: <code>${tr.setup}</code>\n` +
-    `🎯 Entry: <code>${tr.entry}</code>\n` +
-    `🛑 SL: <code>${tr.sl}</code> (Risk: ${(Math.abs(tr.entry - tr.sl)).toFixed(1)} pts)\n` +
-    `🏁 T1: <code>${tr.t1}</code> · T2: <code>${tr.t2}</code>\n\n` +
-    (tr.evidence?.length ? `<b>Confluence Evidence:</b>\n✓ ${tr.evidence.slice(0, 5).join("\n✓ ")}\n` : "") +
-    `\n<i>TradeWall 5m Autonomous Engine</i>`
+    `${icon} <b>${headline}</b>\n` +
+    `<b>${tr.instrument}</b> · <b>${tr.dir}</b> (${tr.grade} ${tr.confidence}%)\n` +
+    `Setup: <i>${tr.setup}</i>\n` +
+    `Entry: <code>${tr.entry}</code> · SL: <code>${tr.sl}</code>\n` +
+    `T1: <code>${tr.t1}</code> · T2: <code>${tr.t2}</code>${pts}\n` +
+    `Reason: ${tr.reason}`
   );
 }
 
@@ -118,7 +118,6 @@ async function main() {
     await sendTelegram(botToken, chatIds, html);
   };
 
-  // Enabled instruments to scan
   const enabledIds = ["CRUDEOIL", "NIFTY", "BANKNIFTY", "GOLDM", "SILVERM", "NATURALGAS", "COPPER"];
   const profiles = enabledIds.map((id) => INSTRUMENTS[id as keyof typeof INSTRUMENTS]).filter(Boolean);
 
@@ -127,16 +126,13 @@ async function main() {
   for (const P of profiles) {
     const id = P.id;
 
-    // 1. Session Filter Check
     if (!isInSessionFor(P, now)) {
       console.log(`[${id}] Market is currently outside active trading session.`);
       continue;
     }
 
-    // Rate-limit spacer (200ms) to stay within Dhan limits
     await new Promise((r) => setTimeout(r, 200));
 
-    // 2. Resolve Futures Scrip ID (from env, cached state, or auto scrip lookup)
     let futId = process.env[`DHAN_${id}_FUT_ID`];
     if (!futId && state.futScrips[id]?.id) {
       futId = state.futScrips[id].id;
@@ -165,13 +161,11 @@ async function main() {
     const creds = { clientId, token, profile: P, payload };
 
     try {
-      // 3. Fetch Intraday 5m Candles & LTP
       const [intra, ltpRes] = await Promise.all([
         dhanRequest({ ...creds, action: "intraday" }) as Promise<{ candles: Candle[] }>,
         dhanRequest({ ...creds, action: "ltp" }) as Promise<{ ltp: number | null }>,
       ]);
 
-      // 4. Fetch Option Chain (optional/safe)
       let chain: Strike[] = [];
       try {
         const chainRes = (await dhanRequest({ ...creds, action: "optionchain" })) as unknown as { chain: Strike[] };
@@ -195,7 +189,24 @@ async function main() {
 
       console.log(`[${id}] LTP: ${ltp} | Last Closed: ${new Date(lastClosed.t).toLocaleTimeString()} | New Candle: ${hasNewCandle}`);
 
-      // 5. Intraday Session Square-off Check
+      const ev = evaluate(closed, chain, P, now, DEFAULT_FLAGS);
+
+      // Record 5M Option Tape Snapshot
+      if (hasNewCandle && chain.length > 0) {
+        try {
+          const snap = extractMarketSnapshot(id, lastClosed.t, ev);
+          if (!state.snapshots[id]) state.snapshots[id] = [];
+          if (!state.snapshots[id].some((s) => s.t === snap.t)) {
+            state.snapshots[id].unshift(snap);
+            state.snapshots[id] = state.snapshots[id].slice(0, 150);
+            console.log(`[${id}] Captured 5m Option Tape snapshot at ${new Date(lastClosed.t).toLocaleTimeString()}`);
+          }
+        } catch (snapErr) {
+          console.warn(`[${id}] Failed to capture option snapshot:`, snapErr);
+        }
+      }
+
+      // Session Square-off
       if (squareOffDueFor(P, now)) {
         if (state.openTrades[id]) {
           const cur = state.openTrades[id];
@@ -213,13 +224,11 @@ async function main() {
         continue;
       }
 
-      // 6. Manage Active Open Trade (if one exists)
+      // Step Active Trade
       if (state.openTrades[id]) {
         const cur = state.openTrades[id];
-        const ev = evaluate(closed, chain, P, now, DEFAULT_FLAGS);
         const next = stepTrade(cur, lastClosed, { fvgs: ev.fvgs, cvdSlope: ev.cvdSlope, swings: ev.ms.swings });
 
-        // Check for new updates/logs (ratchet to BE, target hit, stop hit)
         const newLogs = next.log.slice(cur.log.length);
         for (const log of newLogs) {
           if (log.kind !== "info" || next.status === "CLOSED") {
@@ -241,16 +250,14 @@ async function main() {
         }
 
         state.lastClosedT[id] = lastClosed.t;
-        continue; // Only one trade active per instrument at a time
+        continue;
       }
 
-      // 7. Scan for New Signal on Newly Closed Candle
+      // Scan New Signal
       if (!hasNewCandle) {
         console.log(`[${id}] Candle at ${lastClosed.t} already evaluated. Standing by.`);
         continue;
       }
-
-      const ev = evaluate(closed, chain, P, now, DEFAULT_FLAGS);
 
       if (ev.signal) {
         console.log(`[${id}] 🚨 QUALIFIED ${ev.signal.grade} ${ev.signal.dir} SIGNAL DETECTED! (${ev.signal.confidence}%)`);
@@ -264,9 +271,7 @@ async function main() {
         console.log(`[${id}] Standby: Bias is ${ev.analysis.macroDir}, regime: ${ev.analysis.regime}`);
       }
 
-      // Mark this candle as evaluated
       state.lastClosedT[id] = lastClosed.t;
-
     } catch (errInst) {
       console.error(`[${id}] Error during scan:`, errInst);
     }
