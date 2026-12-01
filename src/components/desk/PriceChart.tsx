@@ -13,6 +13,8 @@ const FILL: Record<string, string> = {
   "stroke-indigo-400": "fill-indigo-400",
   "stroke-amber-400": "fill-amber-400",
   "stroke-sky-400": "fill-sky-400",
+  "stroke-rose-400": "fill-rose-400",
+  "stroke-emerald-400": "fill-emerald-400",
 };
 
 const W = 1000, PH = 330, CH = 90, PAD = 64;
@@ -41,13 +43,14 @@ export function PriceChart({
   const levels = [ev.analysis.callWall, ev.analysis.putWall, ev.analysis.maxPain];
   if (trade) levels.push(trade.sl, trade.t1, trade.t2);
 
-  // Include session high/low levels when toggled on
+  // Proximity-clamped session levels (only the closest unmitigated levels)
   if (showSessions && ev.sessions) {
     if (ev.sessions.asian.high) levels.push(ev.sessions.asian.high);
     if (ev.sessions.asian.low) levels.push(ev.sessions.asian.low);
     if (ev.sessions.london.high) levels.push(ev.sessions.london.high);
     if (ev.sessions.london.low) levels.push(ev.sessions.london.low);
-    if (ev.sessions.ny.open) levels.push(ev.sessions.ny.open);
+    for (const h of ev.sessions.chartLevels?.nearestHighs ?? []) levels.push(h.price);
+    for (const l of ev.sessions.chartLevels?.nearestLows ?? []) levels.push(l.price);
   }
 
   let lo = Math.min(...view.map((c) => c.l));
@@ -174,9 +177,10 @@ export function PriceChart({
         {trade && line(trade.t1, "stroke-bull", "T1", "6 3")}
         {trade && line(trade.t2, "stroke-bull", "T2", "2 4")}
 
-        {/* Global Session Liquidity Highs & Lows (when toggled on) */}
+        {/* Proximity Clamped Session Lines (Virgin Historical Magnet Levels) */}
         {showSessions && ev.sessions && (
           <>
+            {/* Today's Asian & London */}
             {ev.sessions.asian.high != null &&
               line(ev.sessions.asian.high, "stroke-purple-400", "ASIAN H", "3 3")}
             {ev.sessions.asian.low != null &&
@@ -185,8 +189,16 @@ export function PriceChart({
               line(ev.sessions.london.high, "stroke-indigo-400", "LDN H", "3 3")}
             {ev.sessions.london.low != null &&
               line(ev.sessions.london.low, "stroke-amber-400", "LDN L", "3 3")}
-            {ev.sessions.ny.open != null &&
-              line(ev.sessions.ny.open, "stroke-sky-400", "NY OPEN", "2 4")}
+
+            {/* Nearest Unmitigated Historical Highs (max 2 above price) */}
+            {ev.sessions.chartLevels?.nearestHighs.map((h) =>
+              line(h.price, "stroke-rose-400", h.label, "4 2")
+            )}
+
+            {/* Nearest Unmitigated Historical Lows (max 2 below price) */}
+            {ev.sessions.chartLevels?.nearestLows.map((l) =>
+              line(l.price, "stroke-emerald-400", l.label, "4 2")
+            )}
           </>
         )}
 
