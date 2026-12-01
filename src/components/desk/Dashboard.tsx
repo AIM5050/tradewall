@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "@tanstack/react-router";
-import { useServerFn } from "@tanstack/react-start";
-import { BookOpen, Radio, Shield, ChevronDown, Sliders } from "lucide-react";
+import { BookOpen, Radio, Shield, ChevronDown, Sliders, RefreshCw, Github } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -9,7 +8,6 @@ import { M5 } from "@/lib/sim";
 import { evaluate, openTrade, stepTrade, deskPulse, type Trade } from "@/lib/engine";
 import { useJournal, useMarket, useSettings } from "@/hooks/use-desk";
 import { INSTRUMENTS, type InstrumentProfile } from "@/lib/instruments";
-import { getDeskInstruments, getOpenPositions, type OpenPosition } from "@/lib/desk.functions";
 import { type InstrumentRow, profileFromRow, builtinProfile } from "@/lib/instrument-row";
 import { PriceChart } from "./PriceChart";
 import { Panel, TierPanel, TradeMonitor, WallMap } from "./Widgets";
@@ -23,34 +21,25 @@ import {
   type MarketTapeSnapshot,
 } from "@/lib/snapshots";
 
+export type RunnerSyncState = {
+  openTrades: Record<string, Trade>;
+  closedTrades: Trade[];
+  snapshots: Record<string, MarketTapeSnapshot[]>;
+};
+
 export function Dashboard() {
   const [settings, saveSettings] = useSettings();
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const fnGetInsts = useServerFn(getDeskInstruments);
-  const fnOpenPos = useServerFn(getOpenPositions);
-  const [availableInsts, setAvailableInsts] = useState<InstrumentRow[]>([]);
-  const [openPos, setOpenPos] = useState<OpenPosition[]>([]);
+  const [runnerState, setRunnerState] = useState<RunnerSyncState | null>(null);
+  const [isSyncing, setIsSyncing] = useState(false);
 
-  useEffect(() => {
-    fnGetInsts().then(setAvailableInsts).catch(() => {});
-  }, [fnGetInsts]);
-  useEffect(() => {
-    const load = () => fnOpenPos().then(setOpenPos).catch(() => {});
-    load();
-    const id = setInterval(load, 60000);
-    return () => clearInterval(id);
-  }, [fnOpenPos, settings.mode]);
-
-  const activeRow = availableInsts.find((r) => r.id === settings.instrument);
   const profile: InstrumentProfile = useMemo(() => {
-    if (activeRow) return profileFromRow(activeRow);
     return builtinProfile(settings.instrument);
-  }, [activeRow, settings.instrument]);
+  }, [settings.instrument]);
 
   const m = useMarket(settings, profile);
-
   const tradeKey = `${settings.mode}-${profile.id}-`;
-  const { trades, upsert } = useJournal();
+  const { trades, upsert, mergeTrades } = useJournal();
   const [alerts, setAlerts] = useState<{ t: number; text: string; kind: string }[]>([]);
   const closed = useMemo(() => m.candles.slice(0, -1), [m.candles]);
   const lastClosedT = closed.at(-1)?.t;
@@ -58,23 +47,68 @@ export function Dashboard() {
   const [sideTab, setSideTab] = useState<"walls" | "profile" | "tape">("walls");
   const [snapshots, setSnapshots] = useState<MarketTapeSnapshot[]>([]);
 
-  // Load local snapshots on instrument change
+  // Fetch state.json from GitHub market-state branch
+  const syncWithGitHub = async () => {
+    if (!settings.githubRepo) return;
+    setIsSyncing(true);
+    try {
+      const cleanRepo = settings.githubRepo.replace(/^https?:\/\/github\.com\//, "").replace(/\/$/, "");
+      const rawUrl = `https://raw.githubusercontent.com/${cleanRepo}/market-state/state.json?t=${Date.now()}`;
+      const headers: Record<string, string> = {};
+      if (settings.githubToken) {
+        headers["Authorization"] = `token ${settings.githubToken}`;
+      }
+
+      const res = await fetch(rawUrl, { headers });
+      if (!res.ok) {
+        throw new Error(`GitHub sync failed: ${res.status} ${res.statusText}`);
+      }
+      const data: RunnerSyncState = await res.json();
+      setRunnerState(data);
+
+      if (data.closedTrades && data.closedTrades.length > 0) {
+        mergeTrades(data.closedTrades);
+      }
+
+      if (data.snapshots && data.snapshots[settings.instrument]) {
+        setSnapshots(data.snapshots[settings.instrument]);
+      }
+    } catch (err) {
+      console.warn("Could not sync state from GitHub:", err);
+    } finally {
+      setIsSyncing(false);
+    }
+  };
+
   useEffect(() => {
-    setSnapshots(getLocalSnapshots(settings.instrument));
-  }, [settings.instrument]);
+    syncWithGitHub();
+    const id = setInterval(syncWithGitHub, 60000);
+    return () => clearInterval(id);
+  }, [settings.githubRepo, settings.githubToken, settings.instrument]);
+
+  // Load local snapshots on instrument change if GitHub state not loaded yet
+  useEffect(() => {
+    if (runnerState?.snapshots?.[settings.instrument]) {
+      setSnapshots(runnerState.snapshots[settings.instrument]);
+    } else {
+      setSnapshots(getLocalSnapshots(settings.instrument));
+    }
+  }, [settings.instrument, runnerState]);
 
   const ev = useMemo(
     () => (closed.length > 20 ? evaluate(closed, m.chain, profile) : null),
-    [lastClosedT, m.chain.length > 0, closed.length > 20, profile.id, closed.at(-1)?.c], // eslint-disable-line react-hooks/exhaustive-deps
+    [lastClosedT, m.chain.length > 0, closed.length > 20, profile.id, closed.at(-1)?.c],
   );
 
-  // Capture snapshot on each closed 5m candle
+  // Capture local snapshot if browser is open
   useEffect(() => {
     if (!ev || lastClosedT == null || m.chain.length === 0) return;
     const snap = extractMarketSnapshot(settings.instrument, lastClosedT, ev);
     const updated = saveLocalSnapshot(snap);
-    setSnapshots(updated);
-  }, [lastClosedT, settings.instrument, ev, m.chain.length]);
+    if (!runnerState?.snapshots?.[settings.instrument]?.length) {
+      setSnapshots(updated);
+    }
+  }, [lastClosedT, settings.instrument, ev, m.chain.length, runnerState]);
 
   const handleClearSnapshots = () => {
     try {
@@ -83,10 +117,11 @@ export function Dashboard() {
     setSnapshots([]);
   };
 
-  const live = settings.mode === "live";
-  const active = live
-    ? m.serverTrades.find((t) => t.status === "OPEN") ?? null
-    : trades.find((t) => t.status === "OPEN" && !t.demo && t.id.startsWith(tradeKey)) ?? null;
+  // Active open trade: prioritzes GitHub runner open trade, then local trade
+  const activeRunnerTrade = runnerState?.openTrades?.[settings.instrument] ?? null;
+  const activeLocalTrade = trades.find((t) => t.status === "OPEN" && !t.demo && t.id.startsWith(tradeKey)) ?? null;
+  const active = activeRunnerTrade ?? activeLocalTrade;
+
   const processed = useRef<number | null>(null);
   const activeRef = useRef<Trade | null>(active);
   activeRef.current = active;
@@ -103,396 +138,254 @@ export function Dashboard() {
     }
     if (processed.current === lastClosedT) return;
     processed.current = lastClosedT;
-    if (live) {
-      const last = active?.log.at(-1);
-      if (last && last.t >= lastClosedT)
-        setAlerts((a) => [{ t: Date.now(), text: last.text, kind: last.kind }, ...a].slice(0, 30));
-      return;
-    }
+
     const c = closed.at(-1)!;
     const cur = activeRef.current;
     const alert = (text: string, kind: string) => {
       setAlerts((a) => [{ t: Date.now(), text, kind }, ...a].slice(0, 30));
-      (kind === "danger" ? toast.error : kind === "success" ? toast.success : toast)(text);
     };
+
     if (cur) {
       const next = stepTrade(cur, c, { fvgs: ev.fvgs, cvdSlope: ev.cvdSlope, swings: ev.ms.swings });
-      upsert(next);
-      const last = next.log.at(-1);
-      if (last && next.log.length > cur.log.length && (last.kind !== "info" || next.status === "CLOSED"))
-        alert(last.text, last.kind);
-    } else if (ev.signal) {
-      const tr = openTrade(ev.signal, c.t);
+      if (next !== cur) {
+        upsert(next);
+        const last = next.log.at(-1);
+        if (last && last.t >= lastClosedT) alert(last.text, last.kind);
+        if (next.status === "CLOSED") {
+          toast[next.outcome === "WIN" ? "success" : "error"](
+            `Trade closed: ${next.outcome} (${next.pnlPts?.toFixed(1)} pts)`,
+          );
+        }
+      }
+      return;
+    }
+
+    if (ev.signal && settings.mode !== "browser") {
+      const tr = openTrade({ ...ev.signal, instrument: profile.id }, c.t);
       tr.id = `${tradeKey}${tr.id}`;
       upsert(tr);
-      alert(`NEW ${ev.signal.dir} signal @ ${ev.signal.entry} · ${ev.signal.setup}`, "success");
+      alert(`Entered ${tr.dir} (${tr.grade} ${tr.confidence}%) · ${tr.reason}`, "fill");
+      toast.info(`New signal: ${tr.dir} ${tr.instrument} (${tr.grade})`);
     }
-  }, [lastClosedT, ev]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [lastClosedT, ev, closed, profile.id, tradeKey, upsert, settings.mode]);
 
-  const price = m.ltp ?? ev?.price ?? 0;
-  const prevClose = closed.at(-1)?.c ?? price;
-  const forming = m.candles.at(-1);
-  const toClose = settings.mode === "demo" ? null : forming ? Math.max(0, forming.t + M5 - Date.now()) : null;
-  const tokenAge =
-    settings.mode === "browser" && settings.tokenSavedAt
-      ? (Date.now() - settings.tokenSavedAt) / 3600000
-      : m.tokenSavedAt
-      ? (Date.now() - m.tokenSavedAt) / 3600000
-      : null;
-  const connected = m.status === "ok";
-
-  const instrumentOptions =
-    availableInsts.length > 0
-      ? availableInsts
-      : Object.keys(INSTRUMENTS).map((id) => ({
-          id,
-          label: INSTRUMENTS[id as keyof typeof INSTRUMENTS].label,
-          exchange: INSTRUMENTS[id as keyof typeof INSTRUMENTS].exchange,
-        }));
-
-  const instLabel = (id: string) =>
-    availableInsts.find((r) => r.id === id)?.label ?? INSTRUMENTS[id as keyof typeof INSTRUMENTS]?.label ?? id;
-  const jumpTo = (id: string) => {
-    setAlerts([]);
-    saveSettings({ ...settings, instrument: id as never });
-  };
+  const p = ev ? deskPulse(ev) : null;
+  const enabledIds = ["CRUDEOIL", "NIFTY", "BANKNIFTY", "GOLDM", "SILVERM", "NATURALGAS", "COPPER"];
+  const allRunnerOpenTrades = Object.entries(runnerState?.openTrades ?? {});
 
   return (
-    <div className="min-h-screen bg-background text-foreground">
-      <header className="sticky top-0 z-20 flex flex-wrap items-center gap-4 border-b border-border bg-background/95 px-4 py-2 backdrop-blur">
-        <div className="font-mono text-sm font-bold tracking-tight">
-          {profile.label}
-          <span className="text-primary">/5</span>{" "}
-          <span className="font-normal text-muted-foreground">{profile.exchange} DESK</span>
-        </div>
-
-        {/* Dynamic Instrument Dropdown Selector */}
-        <div className="relative flex items-center">
-          <select
-            value={settings.instrument}
-            onChange={(e) => {
-              setAlerts([]);
-              saveSettings({ ...settings, instrument: e.target.value as any });
-            }}
-            className="h-8 cursor-pointer appearance-none rounded-md border border-border bg-card px-3 pr-8 font-mono text-xs font-semibold text-foreground focus:outline-none focus:ring-1 focus:ring-primary"
-          >
-            {instrumentOptions.map((inst) => (
-              <option key={inst.id} value={inst.id}>
-                {inst.label} ({inst.exchange})
-              </option>
-            ))}
-          </select>
-          <ChevronDown className="pointer-events-none absolute right-2.5 h-3.5 w-3.5 text-muted-foreground" />
-        </div>
-
-        {/* 3-Way Mode Segmented Control */}
-        <div className="flex items-center rounded-md border border-border bg-card p-0.5 font-mono text-[10px]">
-          {(
-            [
-              { id: "demo", label: "DEMO" },
-              { id: "browser", label: "BROWSER" },
-              { id: "live", label: "CLOUD" },
-            ] as const
-          ).map((modeOption) => (
-            <button
-              key={modeOption.id}
-              type="button"
-              onClick={() => {
-                setAlerts([]);
-                saveSettings({ ...settings, mode: modeOption.id });
-              }}
-              className={cn(
-                "rounded px-2 py-1 font-semibold uppercase transition-colors",
-                settings.mode === modeOption.id
-                  ? modeOption.id === "demo"
-                    ? "bg-warn/20 text-warn"
-                    : modeOption.id === "browser"
-                    ? "bg-bull/20 text-bull"
-                    : "bg-primary/20 text-primary"
-                  : "text-muted-foreground hover:text-foreground",
-              )}
-            >
-              {modeOption.label}
-            </button>
-          ))}
-        </div>
-
-        <Button
-          size="sm"
-          variant="ghost"
-          className="h-8 px-2 font-mono text-xs"
-          onClick={() => setSettingsOpen(true)}
-          title="Dhan Connection Settings"
-        >
-          <Sliders className="h-3.5 w-3.5" />
-        </Button>
-
-        <div className="flex items-baseline gap-2 font-mono">
-          <span className="text-2xl font-bold">{price || "—"}</span>
-          <span className={cn("text-xs", price - prevClose >= 0 ? "text-bull" : "text-bear")}>
-            {price - prevClose >= 0 ? "+" : ""}
-            {price - prevClose}
-          </span>
-        </div>
-
-        <div className="ml-auto flex flex-wrap items-center justify-end gap-2 font-mono text-[11px] text-muted-foreground">
-          {openPos.length > 0 && (
-            <div className="flex flex-wrap items-center gap-1.5">
-              {openPos.map((p) => (
-                <button
-                  key={p.instrument}
-                  onClick={() => jumpTo(p.instrument)}
-                  title={`${p.grade} ${p.dir} · entry ${p.entry} · SL ${p.sl} · T1 ${p.t1} · T2 ${p.t2}${
-                    p.lastLog ? ` — ${p.lastLog}` : ""
-                  }`}
-                  className={cn(
-                    "flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-semibold uppercase transition-colors",
-                    p.dir === "BUY"
-                      ? "border-bull/40 text-bull hover:bg-bull/10"
-                      : "border-bear/40 text-bear hover:bg-bear/10",
-                    p.instrument === settings.instrument && "ring-1 ring-primary/60",
-                  )}
-                >
-                  {instLabel(p.instrument)} <span className="font-bold">{p.dir === "BUY" ? "▲" : "▼"}</span>{" "}
-                  {p.ltp ?? p.entry}
-                </button>
-              ))}
+    <div className="flex min-h-screen flex-col bg-background text-foreground">
+      {/* Top Header */}
+      <header className="sticky top-0 z-30 border-b border-border bg-card/95 backdrop-blur px-4 py-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="flex items-center gap-2">
+              <span className="font-mono text-base font-black tracking-tight text-foreground">TRADEWALL</span>
+              <span className="rounded bg-primary/10 px-1.5 py-0.5 font-mono text-[10px] font-bold text-primary">DESK</span>
             </div>
-          )}
-          <span className="flex items-center gap-1.5">
+
+            {/* Instrument Dropdown */}
+            <div className="relative">
+              <select
+                value={settings.instrument}
+                onChange={(e) => saveSettings({ ...settings, instrument: e.target.value as any })}
+                className="appearance-none rounded border border-border bg-background px-3 py-1 pr-7 font-mono text-xs font-semibold text-foreground hover:bg-muted cursor-pointer"
+              >
+                {enabledIds.map((id) => {
+                  const inst = INSTRUMENTS[id as keyof typeof INSTRUMENTS];
+                  return (
+                    <option key={id} value={id}>
+                      {inst?.symbol ?? id} · {inst?.name ?? id}
+                    </option>
+                  );
+                })}
+              </select>
+              <ChevronDown className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
+            </div>
+
+            {/* Mode Indicator */}
             <span
               className={cn(
-                "h-2 w-2 rounded-full",
-                connected ? "animate-pulse bg-bull" : m.status === "error" ? "bg-bear" : "bg-warn",
+                "rounded px-2 py-0.5 font-mono text-[10px] font-bold uppercase tracking-wider",
+                settings.mode === "browser"
+                  ? "bg-amber-500/15 text-amber-400 border border-amber-500/30"
+                  : settings.mode === "live"
+                  ? "bg-emerald-500/15 text-emerald-400 border border-emerald-500/30"
+                  : "bg-muted text-muted-foreground",
               )}
-            />
-            {connected ? "CONNECTED" : m.status.toUpperCase()}
-          </span>
-          <span>refresh {(m.nextRefreshIn / 1000).toFixed(1)}s</span>
-          {toClose != null && (
-            <span>
-              candle {Math.floor(toClose / 60000)}:
-              {String(Math.floor((toClose % 60000) / 1000)).padStart(2, "0")}
+            >
+              {settings.mode === "browser" ? "Browser Direct" : settings.mode === "live" ? "Cloud Sync" : "Demo"}
             </span>
-          )}
-          {settings.mode !== "demo" && tokenAge != null && (
-            <span className={tokenAge > 24 ? "text-bear" : ""}>
-              token {Math.max(0, 24 - tokenAge).toFixed(1)}h left
-            </span>
-          )}
-          <Button asChild size="sm" variant="ghost">
-            <Link to="/journal">
-              <BookOpen className="mr-1 h-4 w-4" />
-              Journal
-            </Link>
-          </Button>
-          <Button asChild size="sm" variant="ghost">
-            <Link to="/admin">
-              <Shield className="mr-1 h-4 w-4" />
-              Admin
-            </Link>
-          </Button>
-        </div>
-      </header>
 
-      <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} settings={settings} onSave={saveSettings} />
-
-      <div
-        className={cn(
-          "flex items-center gap-2 border-b border-border px-4 py-2 font-mono text-xs",
-          active
-            ? active.dir === "BUY"
-              ? "bg-bull/10 text-bull"
-              : "bg-bear/10 text-bear"
-            : "bg-card text-muted-foreground",
-        )}
-      >
-        <Radio className="h-3.5 w-3.5" />
-        {m.error ? (
-          <span className="text-bear">{m.error}</span>
-        ) : active ? (
-          <>
-            ACTIVE {active.dir} · entry {active.entry} · SL {active.sl} · T1 {active.t1}
-            {active.t1Hit ? " ✓" : ""} · T2 {active.t2} — {active.log.at(-1)?.text}
-          </>
-        ) : ev ? (
-          <>
-            SCANNING · Bias {ev.bias.dir} · {ev.loc.ok ? `in zone (${ev.loc.label})` : "outside trade zones"} ·
-            waiting for aligned 5m CHoCH/BOS + CVD
-          </>
-        ) : (
-          "Loading market data…"
-        )}
-      </div>
-
-      <main className="grid gap-3 p-3 lg:grid-cols-12">
-        <div className="space-y-3 lg:col-span-8">
-          {ev && <DeskPulseCard ev={ev} label={profile.label} at={lastClosedT ?? null} />}
-          {auction && <AuctionGauge a={auction} price={price} />}
-          <Panel
-            title={`${profile.label} FUT · 5m${m.expiry ? ` · chain ${m.expiry}` : ""}`}
-            right={<span className="font-mono text-[10px] text-muted-foreground">walls · 15m FVG · swings · CHoCH/BOS · CVD</span>}
-          >
-            <PriceChart candles={m.candles} ev={ev} trade={active} />
-          </Panel>
-          {ev && <TierPanel ev={ev} />}
-          {ev?.signal && !active && (
-            <Panel title="Fresh signal">
-              <SignalCard s={ev.signal} />
-            </Panel>
-          )}
-        </div>
-
-        <div className="space-y-3 lg:col-span-4">
-          <Panel title="Active trade monitor">
-            <TradeMonitor trade={active} price={price} />
-          </Panel>
-          <Panel
-            title={
-              sideTab === "walls"
-                ? "Wall map · GEX profile"
-                : sideTab === "profile"
-                ? "Session volume profile"
-                : "5m Market Tape · Spot ±5"
-            }
-            right={
-              <div className="flex gap-1 font-mono text-[10px]">
-                {(
-                  [
-                    { id: "walls", label: "OI walls" },
-                    { id: "profile", label: "Volume" },
-                    { id: "tape", label: "5m Tape" },
-                  ] as const
-                ).map((t) => (
+            {/* Runner Open Trades Ribbon */}
+            {allRunnerOpenTrades.length > 0 && (
+              <div className="hidden sm:flex items-center gap-2 pl-2 border-l border-border">
+                <span className="font-mono text-[10px] text-muted-foreground">RUNNER ACTIVE:</span>
+                {allRunnerOpenTrades.map(([instId, tr]) => (
                   <button
-                    key={t.id}
-                    onClick={() => setSideTab(t.id)}
+                    key={instId}
+                    onClick={() => saveSettings({ ...settings, instrument: instId as any })}
                     className={cn(
-                      "rounded px-1.5 py-0.5",
-                      sideTab === t.id
-                        ? "bg-primary/20 text-primary font-bold"
-                        : "text-muted-foreground hover:text-foreground",
+                      "flex items-center gap-1.5 rounded px-2 py-0.5 font-mono text-[10px] font-bold transition",
+                      tr.dir === "BUY"
+                        ? "bg-emerald-500/20 text-emerald-400 border border-emerald-500/40"
+                        : "bg-rose-500/20 text-rose-400 border border-rose-500/40",
+                      settings.instrument === instId && "ring-1 ring-primary"
                     )}
                   >
-                    {t.label}
+                    <span>{instId}</span>
+                    <span>{tr.dir}</span>
+                    <span>@{tr.entry}</span>
                   </button>
                 ))}
               </div>
-            }
-          >
-            {sideTab === "walls" ? (
-              ev ? <WallMap ev={ev} /> : <p className="text-sm text-muted-foreground">Waiting for option chain…</p>
-            ) : sideTab === "profile" ? (
-              auction ? <VolumeProfileLadder a={auction} price={price} /> : <p className="text-sm text-muted-foreground">Waiting for today's candles…</p>
-            ) : (
-              <MarketTapeTable snapshots={snapshots} onClear={handleClearSnapshots} />
             )}
-          </Panel>
-          <Panel title="Alerts">
-            <div className="max-h-48 space-y-1 overflow-y-auto">
-              {alerts.length ? (
-                alerts.map((a, i) => (
-                  <div
-                    key={i}
-                    className={cn(
-                      "text-xs",
-                      a.kind === "danger" && "text-bear",
-                      a.kind === "success" && "text-bull",
-                      a.kind === "warn" && "text-warn",
-                    )}
-                  >
-                    <span className="mr-2 font-mono text-[10px] text-muted-foreground">
-                      {new Date(a.t).toLocaleTimeString()}
-                    </span>
-                    {a.text}
-                  </div>
-                ))
-              ) : (
-                <p className="text-xs text-muted-foreground">Alerts appear here as candles close.</p>
-              )}
-            </div>
-          </Panel>
-        </div>
-      </main>
-    </div>
-  );
-}
-
-function SignalCard({ s }: { s: NonNullable<ReturnType<typeof evaluate>["signal"]> }) {
-  return (
-    <div className="space-y-2">
-      <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-sm">
-        <div className="flex items-center gap-2">
-          <span className={cn("text-base font-bold", s.dir === "BUY" ? "text-bull" : "text-bear")}>{s.dir}</span>
-          <span
-            className={cn(
-              "rounded px-1.5 py-0.5 text-xs font-bold",
-              s.grade?.startsWith("AAA") ? "bg-bull/20 text-bull" : "bg-primary/20 text-primary",
-            )}
-          >
-            {s.grade}
-          </span>
-          <span className="text-xs text-muted-foreground">{s.confidence}% conf</span>
-        </div>
-        <div className="flex gap-4">
-          <div>
-            Entry <span className="font-bold">{s.entry}</span>
           </div>
-          <div className="text-bear">SL {s.sl}</div>
-          <div className="text-bull">T1 {s.t1}</div>
-          <div className="text-bull">T2 {s.t2}</div>
-        </div>
-      </div>
-      <div className="text-xs text-muted-foreground">{s.setup}</div>
-      {s.evidence && s.evidence.length > 0 && (
-        <div className="flex flex-wrap gap-1">
-          {s.evidence.map((ev, i) => (
-            <span key={i} className="rounded bg-accent/70 px-1.5 py-0.5 font-mono text-[10px] text-accent-foreground">
-              ✓ {ev}
-            </span>
-          ))}
-        </div>
-      )}
-    </div>
-  );
-}
 
-function DeskPulseCard({
-  ev,
-  label,
-  at,
-}: {
-  ev: NonNullable<ReturnType<typeof evaluate>>;
-  label: string;
-  at: number | null;
-}) {
-  const p = deskPulse(ev);
-  const tone =
-    p.tone === "BULL"
-      ? "border-bull/40 text-bull"
-      : p.tone === "BEAR"
-      ? "border-bear/40 text-bear"
-      : "border-border text-muted-foreground";
-  return (
-    <section className={cn("rounded-md border-l-4 border bg-card px-3 py-2", tone)}>
-      <div className="mb-1 font-mono text-[10px] uppercase tracking-widest">
-        Desk pulse · {label} 5m
-        {at
-          ? ` · as of ${new Date(at + M5).toLocaleTimeString("en-IN", {
-              hour: "2-digit",
-              minute: "2-digit",
-              timeZone: "Asia/Kolkata",
-            })} IST`
-          : ""}
+          <div className="flex items-center gap-2">
+            {settings.githubRepo && (
+              <Button
+                size="sm"
+                variant="outline"
+                className="h-8 gap-1 font-mono text-xs"
+                onClick={syncWithGitHub}
+                disabled={isSyncing}
+              >
+                <RefreshCw className={cn("h-3.5 w-3.5", isSyncing && "animate-spin")} />
+                <span className="hidden sm:inline">Sync Runner</span>
+              </Button>
+            )}
+
+            <Button
+              size="sm"
+              variant="outline"
+              className="h-8 gap-1.5 font-mono text-xs"
+              onClick={() => setSettingsOpen(true)}
+            >
+              <Sliders className="h-3.5 w-3.5" />
+              <span>Settings</span>
+            </Button>
+
+            <Link to="/journal">
+              <Button size="sm" variant="outline" className="h-8 gap-1.5 font-mono text-xs">
+                <BookOpen className="h-3.5 w-3.5" />
+                <span>Journal</span>
+              </Button>
+            </Link>
+          </div>
+        </div>
+      </header>
+
+      {/* Main Workspace Grid */}
+      <div className="grid flex-1 grid-cols-1 gap-3 p-3 lg:grid-cols-12">
+        {/* Left / Center: Charts & Metrics */}
+        <div className="space-y-3 lg:col-span-8 xl:col-span-9">
+          {/* Desk Pulse Natural Language Card */}
+          {p && (
+            <div className="rounded-lg border border-border bg-card p-3 shadow-sm">
+              <div className="flex items-center justify-between pb-2 mb-2 border-b border-border/50">
+                <div className="flex items-center gap-2">
+                  <span className="font-mono text-xs font-bold text-muted-foreground uppercase">DESK PULSE</span>
+                  <span className="font-mono text-[10px] text-muted-foreground">· 5M AUCTION STATE</span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <span className="font-mono text-xs font-bold">{p.state}</span>
+                  <span className="rounded bg-muted px-2 py-0.5 font-mono text-[10px] font-semibold text-foreground">
+                    {p.tactics}
+                  </span>
+                </div>
+              </div>
+              <p className="font-sans text-sm text-foreground/90 leading-relaxed">{p.context}</p>
+            </div>
+          )}
+
+          {/* Candlestick & Indicator Chart */}
+          <div className="rounded-lg border border-border bg-card p-3 shadow-sm">
+            <PriceChart
+              candles={m.candles}
+              anchors={ev?.anchors}
+              fvgs={ev?.fvgs}
+              ms={ev?.ms}
+              activeTrade={active}
+              profile={profile}
+            />
+          </div>
+
+          {/* Tier 1 & Tier 2 Macro Framework */}
+          {ev && (
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+              <TierPanel title="TIER 1 · MACRO & GREEKS" ev={ev} profile={profile} />
+              <TierPanel title="TIER 2 · LOCATION & PROFILE" ev={ev} profile={profile} />
+            </div>
+          )}
+        </div>
+
+        {/* Right Side Panel: Tabs for Walls, Volume Profile, & 5M Tape */}
+        <div className="space-y-3 lg:col-span-4 xl:col-span-3">
+          {/* Active Trade Monitor Card */}
+          <TradeMonitor trade={active} ltp={m.ltp ?? closed.at(-1)?.c ?? 0} />
+
+          {/* Side Tabs */}
+          <div className="flex rounded-md border border-border bg-muted/40 p-0.5">
+            <button
+              onClick={() => setSideTab("walls")}
+              className={cn(
+                "flex-1 rounded py-1 font-mono text-xs font-bold transition",
+                sideTab === "walls" ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground"
+              )}
+            >
+              Walls
+            </button>
+            <button
+              onClick={() => setSideTab("profile")}
+              className={cn(
+                "flex-1 rounded py-1 font-mono text-xs font-bold transition",
+                sideTab === "profile" ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground"
+              )}
+            >
+              Auction
+            </button>
+            <button
+              onClick={() => setSideTab("tape")}
+              className={cn(
+                "flex-1 rounded py-1 font-mono text-xs font-bold transition",
+                sideTab === "tape" ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground"
+              )}
+            >
+              5m Tape {snapshots.length > 0 && `(${snapshots.length})`}
+            </button>
+          </div>
+
+          {sideTab === "walls" && (
+            <Panel title="OPTION WALL MAP">
+              <WallMap chain={m.chain} ltp={m.ltp ?? closed.at(-1)?.c ?? 0} profile={profile} />
+            </Panel>
+          )}
+
+          {sideTab === "profile" && (
+            <div className="space-y-3">
+              <Panel title="AUCTION GAUGE">
+                <AuctionGauge auction={auction} ltp={m.ltp ?? closed.at(-1)?.c ?? 0} />
+              </Panel>
+              <Panel title="VOLUME PROFILE LADDER">
+                <VolumeProfileLadder auction={auction} ltp={m.ltp ?? closed.at(-1)?.c ?? 0} />
+              </Panel>
+            </div>
+          )}
+
+          {sideTab === "tape" && (
+            <Panel title="5-MINUTE MARKET TAPE">
+              <MarketTapeTable
+                snapshots={snapshots}
+                onClear={handleClearSnapshots}
+                isLiveRecording={true}
+              />
+            </Panel>
+          )}
+        </div>
       </div>
-      <p className="text-sm text-foreground">
-        <span className="font-mono text-[11px] text-muted-foreground">State · </span>
-        {p.state}
-      </p>
-      <p className="text-sm text-foreground">
-        <span className="font-mono text-[11px] text-muted-foreground">Tactics · </span>
-        {p.tactics}
-      </p>
-    </section>
+
+      <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} />
+    </div>
   );
 }
