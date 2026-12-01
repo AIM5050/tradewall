@@ -4,11 +4,10 @@ import { BookOpen, Radio, Shield, ChevronDown, Sliders, RefreshCw } from "lucide
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import { M5 } from "@/lib/sim";
 import { evaluate, openTrade, stepTrade, deskPulse, type Trade } from "@/lib/engine";
 import { useJournal, useMarket, useSettings } from "@/hooks/use-desk";
 import { INSTRUMENTS, type InstrumentProfile } from "@/lib/instruments";
-import { type InstrumentRow, profileFromRow, builtinProfile } from "@/lib/instrument-row";
+import { builtinProfile } from "@/lib/instrument-row";
 import { PriceChart } from "./PriceChart";
 import { Panel, TierPanel, TradeMonitor, WallMap } from "./Widgets";
 import { AuctionGauge, VolumeProfileLadder, useSessionAuction } from "./Auction";
@@ -49,10 +48,10 @@ export function Dashboard() {
 
   // Fetch state.json from GitHub market-state branch
   const syncWithGitHub = async () => {
-    if (!settings.githubRepo) return;
+    const repo = settings.githubRepo || "AIM5050/tradewall";
     setIsSyncing(true);
     try {
-      const cleanRepo = settings.githubRepo.replace(/^https?:\/\/github\.com\//, "").replace(/\/$/, "");
+      const cleanRepo = repo.replace(/^https?:\/\/github\.com\//, "").replace(/\/$/, "");
       const rawUrl = `https://raw.githubusercontent.com/${cleanRepo}/market-state/state.json?t=${Date.now()}`;
       const headers: Record<string, string> = {};
       if (settings.githubToken) {
@@ -71,7 +70,7 @@ export function Dashboard() {
       }
 
       if (data.snapshots && data.snapshots[settings.instrument]) {
-        setSnapshots(data.snapshots[settings.instrument]);
+        setSnapshots(data.snapshots[settings.instrument] || []);
       }
     } catch (err) {
       console.warn("Could not sync state from GitHub:", err);
@@ -88,9 +87,9 @@ export function Dashboard() {
 
   useEffect(() => {
     if (runnerState?.snapshots?.[settings.instrument]) {
-      setSnapshots(runnerState.snapshots[settings.instrument]);
+      setSnapshots(runnerState.snapshots[settings.instrument] || []);
     } else {
-      setSnapshots(getLocalSnapshots(settings.instrument));
+      setSnapshots(getLocalSnapshots(settings.instrument) || []);
     }
   }, [settings.instrument, runnerState]);
 
@@ -105,7 +104,7 @@ export function Dashboard() {
     const snap = extractMarketSnapshot(settings.instrument, lastClosedT, ev);
     const updated = saveLocalSnapshot(snap);
     if (!runnerState?.snapshots?.[settings.instrument]?.length) {
-      setSnapshots(updated);
+      setSnapshots(updated || []);
     }
   }, [lastClosedT, settings.instrument, ev, m.chain.length, runnerState]);
 
@@ -163,7 +162,7 @@ export function Dashboard() {
       const tr = openTrade({ ...ev.signal, instrument: profile.id }, c.t);
       tr.id = `${tradeKey}${tr.id}`;
       upsert(tr);
-      alert(`Entered ${tr.dir} (${tr.grade} ${tr.confidence}%) · ${tr.reason}`, "fill");
+      alert(`Entered ${tr.dir} (${tr.grade} ${tr.confidence}%)`, "fill");
       toast.info(`New signal: ${tr.dir} ${tr.instrument} (${tr.grade})`);
     }
   }, [lastClosedT, ev, closed, profile.id, tradeKey, upsert, settings.mode]);
@@ -171,6 +170,7 @@ export function Dashboard() {
   const p = ev ? deskPulse(ev) : null;
   const enabledIds = ["CRUDEOIL", "NIFTY", "BANKNIFTY", "GOLDM", "SILVERM", "NATURALGAS", "COPPER"];
   const allRunnerOpenTrades = Object.entries(runnerState?.openTrades ?? {});
+  const currentPrice = m.ltp ?? closed.at(-1)?.c ?? 0;
 
   return (
     <div className="flex min-h-screen flex-col bg-background text-foreground">
@@ -194,7 +194,7 @@ export function Dashboard() {
                   const inst = INSTRUMENTS[id as keyof typeof INSTRUMENTS];
                   return (
                     <option key={id} value={id}>
-                      {inst?.symbol ?? id} · {inst?.name ?? id}
+                      {inst?.label ?? id}
                     </option>
                   );
                 })}
@@ -242,18 +242,16 @@ export function Dashboard() {
           </div>
 
           <div className="flex items-center gap-2">
-            {settings.githubRepo && (
-              <Button
-                size="sm"
-                variant="outline"
-                className="h-8 gap-1 font-mono text-xs"
-                onClick={syncWithGitHub}
-                disabled={isSyncing}
-              >
-                <RefreshCw className={cn("h-3.5 w-3.5", isSyncing && "animate-spin")} />
-                <span className="hidden sm:inline">Sync Runner</span>
-              </Button>
-            )}
+            <Button
+              size="sm"
+              variant="outline"
+              className="h-8 gap-1 font-mono text-xs"
+              onClick={syncWithGitHub}
+              disabled={isSyncing}
+            >
+              <RefreshCw className={cn("h-3.5 w-3.5", isSyncing && "animate-spin")} />
+              <span className="hidden sm:inline">Sync Runner</span>
+            </Button>
 
             <Button
               size="sm"
@@ -280,7 +278,7 @@ export function Dashboard() {
         <div className="space-y-3 lg:col-span-8 xl:col-span-9">
           {p && (
             <div className="rounded-lg border border-border bg-card p-3 shadow-sm">
-              <div className="flex items-center justify-between pb-2 mb-2 border-b border-border/50">
+              <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2">
                   <span className="font-mono text-xs font-bold text-muted-foreground uppercase">DESK PULSE</span>
                   <span className="font-mono text-[10px] text-muted-foreground">· 5M AUCTION STATE</span>
@@ -292,31 +290,26 @@ export function Dashboard() {
                   </span>
                 </div>
               </div>
-              <p className="font-sans text-sm text-foreground/90 leading-relaxed">{p.context}</p>
             </div>
           )}
 
           <div className="rounded-lg border border-border bg-card p-3 shadow-sm">
             <PriceChart
               candles={m.candles}
-              anchors={ev?.anchors}
-              fvgs={ev?.fvgs}
-              ms={ev?.ms}
-              activeTrade={active}
-              profile={profile}
+              ev={ev}
+              trade={active}
             />
           </div>
 
           {ev && (
-            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-              <TierPanel title="TIER 1 · MACRO & GREEKS" ev={ev} profile={profile} />
-              <TierPanel title="TIER 2 · LOCATION & PROFILE" ev={ev} profile={profile} />
+            <div className="grid grid-cols-1 gap-3">
+              <TierPanel ev={ev} />
             </div>
           )}
         </div>
 
         <div className="space-y-3 lg:col-span-4 xl:col-span-3">
-          <TradeMonitor trade={active} ltp={m.ltp ?? closed.at(-1)?.c ?? 0} />
+          <TradeMonitor trade={active} price={currentPrice} />
 
           <div className="flex rounded-md border border-border bg-muted/40 p-0.5">
             <button
@@ -348,9 +341,9 @@ export function Dashboard() {
             </button>
           </div>
 
-          {sideTab === "walls" && (
+          {sideTab === "walls" && ev && (
             <Panel title="OPTION WALL MAP">
-              <WallMap chain={m.chain} ltp={m.ltp ?? closed.at(-1)?.c ?? 0} profile={profile} />
+              <WallMap ev={ev} />
             </Panel>
           )}
 
@@ -359,10 +352,10 @@ export function Dashboard() {
               {auction ? (
                 <>
                   <Panel title="AUCTION GAUGE">
-                    <AuctionGauge a={auction} price={m.ltp ?? closed.at(-1)?.c ?? 0} />
+                    <AuctionGauge a={auction} price={currentPrice} />
                   </Panel>
                   <Panel title="VOLUME PROFILE LADDER">
-                    <VolumeProfileLadder a={auction} price={m.ltp ?? closed.at(-1)?.c ?? 0} />
+                    <VolumeProfileLadder a={auction} price={currentPrice} />
                   </Panel>
                 </>
               ) : (
