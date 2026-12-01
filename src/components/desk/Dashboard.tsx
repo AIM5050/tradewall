@@ -13,6 +13,7 @@ import { Panel, TierPanel, TradeMonitor, WallMap } from "./Widgets";
 import { AuctionGauge, VolumeProfileLadder, useSessionAuction } from "./Auction";
 import { SettingsDialog } from "./SettingsDialog";
 import { MarketTapeTable } from "./MarketTapeTable";
+import { ReversalRadar } from "./ReversalRadar";
 import {
   extractMarketSnapshot,
   getLocalSnapshots,
@@ -43,7 +44,7 @@ export function Dashboard() {
   const closed = useMemo(() => m.candles.slice(0, -1), [m.candles]);
   const lastClosedT = closed.at(-1)?.t;
   const auction = useSessionAuction(closed);
-  const [sideTab, setSideTab] = useState<"walls" | "profile" | "tape">("walls");
+  const [sideTab, setSideTab] = useState<"walls" | "profile" | "tape" | "reversals">("walls");
   const [snapshots, setSnapshots] = useState<MarketTapeSnapshot[]>([]);
 
   // Fetch state.json from GitHub market-state branch
@@ -115,7 +116,6 @@ export function Dashboard() {
     setSnapshots([]);
   };
 
-  // Active open trade: prefers runner open trade, then local trade
   const activeRunnerTrade = runnerState?.openTrades?.[settings.instrument] ?? null;
   const activeLocalTrade = trades.find((t) => t.status === "OPEN" && !t.demo && t.id.startsWith(tradeKey)) ?? null;
   const active = activeRunnerTrade ?? activeLocalTrade;
@@ -278,7 +278,7 @@ export function Dashboard() {
         <div className="space-y-3 lg:col-span-8 xl:col-span-9">
           {p && (
             <div className="rounded-lg border border-border bg-card p-3 shadow-sm">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between pb-1.5 mb-1.5 border-b border-border/50">
                 <div className="flex items-center gap-2">
                   <span className="font-mono text-xs font-bold text-muted-foreground uppercase">DESK PULSE</span>
                   <span className="font-mono text-[10px] text-muted-foreground">· 5M AUCTION STATE</span>
@@ -290,6 +290,7 @@ export function Dashboard() {
                   </span>
                 </div>
               </div>
+              {p.context && <p className="font-sans text-xs text-foreground/90">{p.context}</p>}
             </div>
           )}
 
@@ -337,7 +338,16 @@ export function Dashboard() {
                 sideTab === "tape" ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground"
               )}
             >
-              5m Tape {snapshots.length > 0 && `(${snapshots.length})`}
+              5m Tape
+            </button>
+            <button
+              onClick={() => setSideTab("reversals")}
+              className={cn(
+                "flex-1 rounded py-1 font-mono text-xs font-bold transition",
+                sideTab === "reversals" ? "bg-primary/20 text-primary border border-primary/30 shadow-sm" : "text-muted-foreground hover:text-foreground"
+              )}
+            >
+              Reversals ⚡
             </button>
           </div>
 
@@ -370,6 +380,10 @@ export function Dashboard() {
             <Panel title="5-MINUTE MARKET TAPE">
               <MarketTapeTable snapshots={snapshots} onClear={handleClearSnapshots} />
             </Panel>
+          )}
+
+          {sideTab === "reversals" && ev && (
+            <ReversalRadar ev={ev} />
           )}
         </div>
       </div>
