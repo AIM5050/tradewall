@@ -1,19 +1,6 @@
 /**
  * Standalone 5-Minute Market Scanner for GitHub Actions
  * Runs completely without a database (0 Lovable run credits).
- *
- * 1. Reads state from state.json (open trades, 5m snapshots, market data, futures IDs)
- * 2. Fetches live 5m candles + option chain from Dhan v2
- * 3. Evaluates pure TradeWall strategy engine (A+/AAA+ confluence gates)
- * 4. Records continuous 5M Option Tape snapshots (ATM ±5 strikes, GEX, POC)
- * 5. Saves latest candles & chain for zero-token visitor viewing
- * 6. Sends Telegram alerts for:
- *    - Confirmed Reversal Radar patterns (even if trade entry is standing by)
- *    - New A+/AAA+ live trade signals
- *    - Active trade trailing/partial/target/stop updates
- *    - Session EOD square-offs
- * 7. Tracks open trades (breakeven ratchet, trailing SL, T1 partial profit, T2 exit, EOD square-off)
- * 8. Saves state back to state.json
  */
 
 import { readFileSync, writeFileSync, existsSync } from "node:fs";
@@ -76,8 +63,8 @@ function loadState(): RunnerState {
 }
 
 function saveState(s: RunnerState) {
-  s.closedTrades = s.closedTrades.slice(-50);
-  for (const k of Object.keys(s.snapshots)) {
+  s.closedTrades = (s.closedTrades ?? []).slice(-50);
+  for (const k of Object.keys(s.snapshots ?? {})) {
     s.snapshots[k] = (s.snapshots[k] ?? []).slice(0, 150);
   }
   writeFileSync(STATE_FILE, JSON.stringify(s, null, 2), "utf-8");
@@ -200,23 +187,16 @@ async function main() {
       }
 
       const candles = intra.candles.slice(-400);
-      const closed = candles.filter((c) => c.t + M5 <= now);
-      const lastClosed = closed.at(-1);
-
-      if (!lastClosed || closed.length < 20) {
-        console.log(`[${id}] Insufficient closed candle history (${closed.length} candles).`);
+      if (!candles || candles.length === 0) {
+        console.log(`[${id}] No candles received from Dhan.`);
         continue;
       }
 
-      const ltp = ltpRes.ltp ?? lastClosed.c;
-      const prevClosedT = state.lastClosedT[id] ?? 0;
-      const hasNewCandle = lastClosed.t > prevClosedT;
+      const closed = candles.filter((c) => c.t + M5 <= now);
+      const lastClosed = closed.at(-1);
+      const ltp = ltpRes.ltp ?? candles.at(-1)?.c ?? null;
 
-      console.log(`[${id}] LTP: ${ltp} | Last Closed: ${new Date(lastClosed.t).toLocaleTimeString()} | New Candle: ${hasNewCandle}`);
-
-      const ev = evaluate(closed, chain, P, now, DEFAULT_FLAGS);
-
-      // Save market snapshot for zero-token visitor viewing on the web dashboard
+      // Always save market data for web visitors so the chart and LTP render immediately
       if (!state.market) state.market = {};
       state.market[id] = {
         candles: candles.slice(-120),
@@ -227,7 +207,19 @@ async function main() {
         updatedAt: now,
       };
 
-      // 1. Record 5M Option Tape Snapshot (newest snapshot at index 0)
+      if (!lastClosed || closed.length < 20) {
+        console.log(`[${id}] Insufficient closed history for strategy evaluation (${closed.length} candles).`);
+        continue;
+      }
+
+      const prevClosedT = state.lastClosedT[id] ?? 0;
+      const hasNewCandle = lastClosed.t > prevClosedT;
+
+      console.log(`[${id}] LTP: ${ltp} | Last Closed: ${new Date(lastClosed.t).toLocaleTimeString()} | New Candle: ${hasNewCandle}`);
+
+      const ev = evaluate(closed, chain, P, now, DEFAULT_FLAGS);
+
+      // 1. Record 5M Option Tape Snapshot
       if (hasNewCandle && chain.length > 0) {
         try {
           const snap = extractMarketSnapshot(id, lastClosed.t, ev);
@@ -242,109 +234,68 @@ async function main() {
         }
       }
 
-      // 2. Reversal Radar Instant Telegram Alert (Sends even when auto-trade is standing by)
+      // 2. Reversal Radar Instant Telegram Alert
       if (ev.reversal?.isQualified && ev.reversal.reversalSignal) {
         const lastRevAlert = state.lastReversalT?.[id] ?? 0;
         if (lastClosed.t > lastRevAlert) {
           if (!state.lastReversalT) state.lastReversalT = {};
           state.lastReversalT[id] = lastClosed.t;
-
           const rev = ev.reversal;
-          const sig = rev.reversalSignal;
-          const isTradeEntered = Boolean(ev.signal && ev.signal.setupType === "SESSION_ABSORPTION_REVERSAL");
-          const statusText = isTradeEntered
-            ? "✅ <b>Auto-trade Qualified & Opened</b>"
-            : "⚠️ <b>Standby / Watchlist</b> (Blocked by 1H FVG Roadblock or HTF Structure)";
-
-          await notify(
-            `⚡ <b>${id} · REVERSAL RADAR DETECTED</b>\n` +
-            `Pattern: <b>${rev.stage}</b> (${sig.dir} ${sig.grade} ${rev.confidenceScore ?? sig.confidence}%)\n` +
-            `Swept Level: <code>${rev.targetLevel}</code> (${rev.levelSource})\n` +
-            `Entry: <code>${sig.entry}</code> · SL: <code>${sig.sl}</code>\n` +
-            `T1: <code>${sig.t1}</code> · T2: <code>${sig.t2}</code>\n` +
-            `Execution Status: ${statusText}\n` +
-            `Evidence: <i>${sig.evidence.slice(0, 3).join(", ")}</i>`
-          );
-          console.log(`[${id}] Reversal Radar alert sent to Telegram.`);
+          const revDir = rev.reversalSignal === "BUY" ? "🟢 BULLISH" : "🔴 BEARISH";
+          const alertHtml =
+            `⚡ <b>REVERSAL RADAR CONFIRMED</b>\n` +
+            `<b>${id}</b> · ${revDir} (${rev.confidenceScore ?? 85}%)\n` +
+            `Type: <i>${rev.patternType}</i>\n` +
+            `LTP: <code>${ltp}</code>\n` +
+            `Driver: ${rev.macroConfluence ? "Institutional Option Confluence" : "Volume & Level Exhaustion"}\n` +
+            `Note: Trade entry standing by for final candle trigger.`;
+          await notify(alertHtml);
         }
       }
 
-      // 3. Session Square-off
-      if (squareOffDueFor(P, now)) {
-        if (state.openTrades[id]) {
-          const cur = state.openTrades[id];
-          const closedTr = closeTrade(cur, ltp, now, "INTRADAY EOD SQUARE-OFF (Session close)");
-          state.closedTrades.push(closedTr);
+      // 3. Manage Existing Open Trade
+      let existingTrade = state.openTrades[id];
+      if (existingTrade) {
+        const currentPrice = ltp ?? lastClosed.c;
+        const stepped = stepTrade(existingTrade, currentPrice, lastClosed.t);
+
+        if (squareOffDueFor(P, now)) {
+          const closedTr = closeTrade(stepped, currentPrice, "EOD_SQUAREOFF", now);
           delete state.openTrades[id];
-
-          await notify(
-            `⏰ <b>${id} INTRADAY EOD SQUARE-OFF</b>\n` +
-            `Closed ${cur.dir} trade at <code>${ltp}</code> before session close.\n` +
-            `P&L: <b>${(closedTr.pnlPts ?? 0) > 0 ? "+" : ""}${(closedTr.pnlPts ?? 0).toFixed(1)} pts</b>`
-          );
-          console.log(`[${id}] EOD Square-off executed.`);
-        }
-        continue;
-      }
-
-      // 4. Step Active Trade
-      if (state.openTrades[id]) {
-        const cur = state.openTrades[id];
-        const next = stepTrade(cur, lastClosed, { fvgs: ev.fvgs, cvdSlope: ev.cvdSlope, swings: ev.ms.swings });
-
-        const newLogs = next.log.slice(cur.log.length);
-        for (const log of newLogs) {
-          if (log.kind !== "info" || next.status === "CLOSED") {
-            const statusIcon = next.status === "CLOSED" ? (next.outcome === "WIN" ? "🎉" : "🛑") : "⚡";
-            await notify(
-              `${statusIcon} <b>${id} · ${next.dir} UPDATE</b>\n` +
-              `${log.text}\n` +
-              `Current LTP: <code>${ltp}</code> · Active SL: <code>${next.sl}</code>`
-            );
-          }
-        }
-
-        if (next.status === "CLOSED") {
-          console.log(`[${id}] Trade closed with outcome: ${next.outcome} (P&L: ${next.pnlPts} pts)`);
-          state.closedTrades.push(next);
+          state.closedTrades.unshift(closedTr);
+          await notify(fmtTradeAlert(closedTr, `SESSION SQUARE-OFF (${id})`));
+        } else if (stepped.status === "CLOSED") {
           delete state.openTrades[id];
+          state.closedTrades.unshift(stepped);
+          const headline = stepped.exitReason === "STOP_LOSS" ? `STOP LOSS HIT (${id})` : `TARGET HIT (${id})`;
+          await notify(fmtTradeAlert(stepped, headline));
         } else {
-          state.openTrades[id] = next;
+          if (stepped.sl !== existingTrade.sl || stepped.trailingStep !== existingTrade.trailingStep) {
+            await notify(fmtTradeAlert(stepped, `SL RATCHETED / TRAILING (${id})`));
+          }
+          state.openTrades[id] = stepped;
         }
-
-        state.lastClosedT[id] = lastClosed.t;
-        continue;
       }
 
-      // 5. Scan New Live Trade Signal
-      if (!hasNewCandle) {
-        console.log(`[${id}] Candle at ${lastClosed.t} already evaluated. Standing by.`);
-        continue;
-      }
-
-      if (ev.signal) {
-        console.log(`[${id}] 🚨 QUALIFIED ${ev.signal.grade} ${ev.signal.dir} SIGNAL DETECTED! (${ev.signal.confidence}%)`);
-        const tr = openTrade({ ...ev.signal, instrument: id }, lastClosed.t);
-        tr.id = `gh-${id}-${tr.id}`;
-        tr.contextAtEntry = ev.anchors;
-
-        state.openTrades[id] = tr;
-        await notify(fmtTradeAlert(tr, `🚨 NEW ${tr.grade} TRADE SIGNAL`));
-      } else {
-        console.log(`[${id}] Standby: Bias is ${ev.analysis.macroDir}, regime: ${ev.analysis.regime}`);
+      // 4. Trigger Fresh High-Probability Trade Signal
+      if (!state.openTrades[id] && hasNewCandle && ev.signal) {
+        const tradeId = `${id}-${lastClosed.t}`;
+        const newTrade = openTrade(ev.signal, tradeId);
+        state.openTrades[id] = newTrade;
+        await notify(fmtTradeAlert(newTrade, `NEW TRADE SIGNAL: ${newTrade.dir} (${id})`));
       }
 
       state.lastClosedT[id] = lastClosed.t;
     } catch (errInst) {
-      console.error(`[${id}] Error during scan:`, errInst);
+      console.error(`[${id}] Scan error:`, errInst);
     }
   }
 
   saveState(state);
-  console.log("Scan iteration completed successfully.");
+  console.log("Market scan complete. State updated successfully.");
 }
 
 main().catch((e) => {
-  console.error("Fatal runner error:", e);
+  console.error("Fatal scan runner crash:", e);
   process.exit(1);
 });
