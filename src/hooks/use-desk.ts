@@ -205,97 +205,96 @@ export function useMarket(
       return () => clearInterval(id);
     }
 
-    // 2. BROWSER DIRECT or ZERO-CREDIT RUNNER SYNC
+    // 2. ZERO-CREDIT GITHUB RUNNER (PRIORITY) OR BROWSER DIRECT FALLBACK
     if (settings.mode === "browser") {
       const fut = activeFut(settings, instrumentId);
-      const hasLocalCreds = Boolean(settings.clientId && settings.token && fut.futId);
 
-      // If this browser does not have local Dhan credentials, use GitHub Actions state.json
-      if (!hasLocalCreds) {
-        const rMarket = runnerState?.market?.[instrumentId];
-        if (rMarket && rMarket.candles && rMarket.candles.length > 0) {
-          setM({
-            candles: rMarket.candles,
-            chain: rMarket.chain ?? [],
-            ltp: rMarket.ltp ?? rMarket.candles.at(-1)?.c ?? null,
-            expiry: rMarket.expiry ?? null,
-            status: "ok",
-            error: null,
-            lastUpdate: rMarket.updatedAt,
-            nextRefreshIn: 60000,
-            serverTrades: Object.values(runnerState?.openTrades ?? {}),
-            tokenSavedAt: null,
-            futSymbol: rMarket.futSymbol || fut.futSymbol,
-          });
-          return;
-        }
-
-        // Still waiting for state.json to load
-        setM((p) => ({
-          ...p,
-          status: p.candles.length ? "ok" : "loading",
-          error: p.candles.length ? null : "Syncing with GitHub Actions market scanner...",
-          futSymbol: fut.futSymbol,
-        }));
+      // ALWAYS prefer GitHub Actions state if it contains candles for this instrument
+      const rMarket = runnerState?.market?.[instrumentId];
+      if (rMarket && rMarket.candles && rMarket.candles.length > 0) {
+        setM({
+          candles: rMarket.candles,
+          chain: rMarket.chain ?? [],
+          ltp: rMarket.ltp ?? rMarket.candles.at(-1)?.c ?? null,
+          expiry: rMarket.expiry ?? null,
+          status: "ok",
+          error: null,
+          lastUpdate: rMarket.updatedAt,
+          nextRefreshIn: 60000,
+          serverTrades: Object.values(runnerState?.openTrades ?? {}),
+          tokenSavedAt: null,
+          futSymbol: rMarket.futSymbol || fut.futSymbol,
+        });
         return;
       }
 
-      // Direct Dhan polling if this browser has local credentials configured
-      const pollDirect = async () => {
-        try {
-          const f = await callDirect({
-            data: {
-              clientId: settings.clientId,
-              token: settings.token,
-              securityId: fut.futId,
-              instrument: instrumentId,
-              profile,
-            },
-          });
-          if (!alive) return;
-          setM((p) => ({
-            ...p,
-            candles: f.candles,
-            chain: f.chain,
-            ltp: f.ltp ?? f.candles.at(-1)?.c ?? null,
-            expiry: f.expiry,
-            status: "ok",
-            error: null,
-            lastUpdate: Date.now(),
-            serverTrades: [],
-            tokenSavedAt: settings.tokenSavedAt,
-            futSymbol: fut.futSymbol,
-          }));
-        } catch (e) {
-          if (alive) {
+      // If GitHub runner doesn't have data, and local browser has credentials for THIS instrument
+      const hasDirectCreds = Boolean(settings.clientId && settings.token && fut.futId);
+      if (hasDirectCreds) {
+        const pollDirect = async () => {
+          try {
+            const f = await callDirect({
+              data: {
+                clientId: settings.clientId,
+                token: settings.token,
+                securityId: fut.futId,
+                instrument: instrumentId,
+                profile,
+              },
+            });
+            if (!alive) return;
+            setM((p) => ({
+              ...p,
+              candles: f.candles,
+              chain: f.chain,
+              ltp: f.ltp ?? f.candles.at(-1)?.c ?? null,
+              expiry: f.expiry,
+              status: "ok",
+              error: null,
+              lastUpdate: Date.now(),
+              serverTrades: [],
+              tokenSavedAt: settings.tokenSavedAt,
+              futSymbol: fut.futSymbol,
+            }));
+          } catch (err: unknown) {
+            if (!alive) return;
             setM((p) => ({
               ...p,
               status: "error",
-              error: e instanceof Error ? e.message : String(e),
+              error: err instanceof Error ? err.message : String(err),
             }));
           }
-        }
-      };
+        };
 
-      setM((p) => ({ ...p, status: "loading", candles: [], chain: [], expiry: null }));
-      pollDirect();
-      nextAt.current = Date.now() + POLL_MS;
-      const id = setInterval(() => {
-        nextAt.current = Date.now() + POLL_MS;
+        setM((p) => ({ ...p, status: "loading", candles: [], chain: [], expiry: null }));
         pollDirect();
-      }, POLL_MS);
-      return () => {
-        alive = false;
-        clearInterval(id);
-      };
+        nextAt.current = Date.now() + POLL_MS;
+        const id = setInterval(() => {
+          nextAt.current = Date.now() + POLL_MS;
+          pollDirect();
+        }, POLL_MS);
+        return () => {
+          alive = false;
+          clearInterval(id);
+        };
+      }
+
+      // Neither GitHub state nor local direct feed available for this instrument
+      setM((p) => ({
+        ...p,
+        status: p.candles.length ? "ok" : "loading",
+        error: p.candles.length ? null : "Waiting for next GitHub Actions scan...",
+        futSymbol: fut.futSymbol,
+      }));
+      return;
     }
 
-    // 3. CLOUD SYNC (If DB ever re-enabled)
-    const poll = async () => {
+    // 3. CLOUD SYNC (FALLBACK)
+    const pollCloud = async () => {
       try {
         const f = await callCloud({ data: { instrument: instrumentId } });
         if (!alive) return;
-        const err = f.paused ?? (!f.configured ? `Live feed not configured — set Dhan details for ${profile.label} on the Admin page` : f.status === "error" ? f.error : null);
+        const err = f.paused ?? (f.configured ? (f.status === "error" ? f.error : null) : `Live feed not configured — set Dhan details for ${profile.label} on the Admin page`);
         setM((p) => ({
           ...p,
           candles: f.candles,
@@ -309,16 +308,22 @@ export function useMarket(
           tokenSavedAt: f.tokenSavedAt ? Date.parse(f.tokenSavedAt) : null,
           futSymbol: f.futSymbol,
         }));
-      } catch (e) {
-        if (alive) setM((p) => ({ ...p, status: "error", error: e instanceof Error ? e.message : String(e) }));
+      } catch (err: unknown) {
+        if (!alive) return;
+        setM((p) => ({
+          ...p,
+          status: "error",
+          error: err instanceof Error ? err.message : String(err),
+        }));
       }
     };
+
     setM((p) => ({ ...p, status: "loading", candles: [], chain: [], expiry: null }));
-    poll();
+    pollCloud();
     nextAt.current = Date.now() + POLL_MS;
     const id = setInterval(() => {
       nextAt.current = Date.now() + POLL_MS;
-      poll();
+      pollCloud();
     }, POLL_MS);
     return () => {
       alive = false;
@@ -347,4 +352,47 @@ export function useMarket(
   }, []);
 
   return m;
+}
+
+export function useSignals(m: MarketState, profile: InstrumentProfile) {
+  const [signal, setSignal] = useState<Signal | null>(null);
+  const [lastCheck, setLastCheck] = useState<number>(0);
+  const { upsert } = useJournal();
+  const tradeKey = `${profile.id}-`;
+
+  useEffect(() => {
+    if (m.candles.length < 20 || m.chain.length === 0) return;
+    const closed = m.candles.slice(0, -1);
+    const lastClosed = closed.at(-1);
+    if (!lastClosed) return;
+    if (lastClosed.t === lastCheck) return;
+
+    const ev = evaluate(closed, m.chain, profile);
+    setLastCheck(lastClosed.t);
+    setSignal(ev.signal);
+
+    if (ev.signal) {
+      const t = openTrade(ev.signal, `${tradeKey}${Date.now()}`);
+      upsert(t);
+    }
+  }, [m.candles, m.chain, profile, lastCheck, upsert, tradeKey]);
+
+  return signal;
+}
+
+export function useActiveTrade(currentPrice: number | null, profile: InstrumentProfile) {
+  const { trades, upsert } = useJournal();
+  const tradeKey = `${profile.id}-`;
+  const active = trades.find((t) => t.status === "OPEN" && t.id.startsWith(tradeKey));
+
+  const step = useCallback(
+    (price: number) => {
+      if (!active) return;
+      const updated = closeTrade(active, price, "MANUAL", Date.now());
+      upsert(updated);
+    },
+    [active, upsert],
+  );
+
+  return { activeTrade: active, closeActive: step };
 }
