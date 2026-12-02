@@ -18,13 +18,13 @@ import {
   extractMarketSnapshot,
   getLocalSnapshots,
   saveLocalSnapshot,
+  clearLocalSnapshots,
   type MarketTapeSnapshot,
 } from "@/lib/snapshots";
+import { DEFAULT_FLAGS } from "@/lib/instrument-row";
 
-export type RunnerSyncState = RunnerSyncData & {
-  openTrades: Record<string, Trade>;
-  closedTrades: Trade[];
-  snapshots: Record<string, MarketTapeSnapshot[]>;
+type RunnerSyncState = RunnerSyncData & {
+  snapshots?: Record<string, MarketTapeSnapshot[]>;
 };
 
 export function Dashboard() {
@@ -96,54 +96,66 @@ export function Dashboard() {
     setSnapshots(clean);
   }, [settings.instrument, runnerState]);
 
-  const ev = useMemo(
-    () => (closed.length > 20 ? evaluate(closed, m.chain, profile) : null),
-    [lastClosedT, m.chain.length > 0, closed.length > 20, profile.id, closed.at(-1)?.c],
-  );
+  // Strategy Evaluation
+  const ev = useMemo(() => {
+    if (closed.length < 20) return null;
+    return evaluate(closed, m.chain, profile, undefined, DEFAULT_FLAGS);
+  }, [closed, m.chain, profile]);
 
-  // Capture local snapshot in Browser Direct mode
+  // Desk Pulse
+  const p = useMemo(() => {
+    if (!ev || closed.length < 20) return null;
+    return deskPulse(closed, ev);
+  }, [closed, ev]);
+
+  // Record 5m tape snapshot locally in browser mode
   useEffect(() => {
-    if (!ev || lastClosedT == null || m.chain.length === 0 || ev.profile.id !== settings.instrument) {
-      return;
-    }
-    const snap = extractMarketSnapshot(settings.instrument, lastClosedT, ev);
-    const updated = saveLocalSnapshot(snap);
-    if (!runnerState?.snapshots?.[settings.instrument]?.length) {
-      setSnapshots(updated || []);
-    }
-  }, [lastClosedT, settings.instrument, ev, m.chain.length, runnerState]);
+    if (!lastClosedT || !ev) return;
+    const snap = extractMarketSnapshot(profile.id, lastClosedT, ev);
+    saveLocalSnapshot(snap);
+    setSnapshots((prev) => {
+      if (prev.some((s) => s.t === snap.t && s.instrument === snap.instrument)) return prev;
+      return [snap, ...prev].slice(0, 150);
+    });
+  }, [lastClosedT, ev, profile.id]);
 
   const handleClearSnapshots = () => {
-    try {
-      localStorage.removeItem(`mcx-desk-snapshots-${settings.instrument}`);
-      setSnapshots([]);
-      toast.info(`Cleared 5m tape history for ${settings.instrument}`);
-    } catch {}
+    clearLocalSnapshots(profile.id);
+    setSnapshots([]);
+    toast.success("Option tape snapshots cleared");
   };
 
-  // Active trade resolution
-  const activeTrade = useMemo(() => {
-    if (runnerState?.openTrades && runnerState.openTrades[settings.instrument]) {
-      return runnerState.openTrades[settings.instrument];
-    }
-    return trades.find(
-      (t) => t.status === "OPEN" && (t.instrument ? t.instrument === settings.instrument : t.id.startsWith(tradeKey)),
-    );
-  }, [trades, tradeKey, settings.instrument, runnerState]);
-
-  const allRunnerOpenTrades = Object.entries(runnerState?.openTrades ?? {});
   const currentPrice = m.ltp ?? closed.at(-1)?.c ?? 0;
-  const p = ev ? deskPulse(ev) : null;
+
+  // Active Trade
+  const activeTrade = useMemo(() => {
+    if (m.serverTrades && m.serverTrades.length > 0) {
+      const match = m.serverTrades.find(
+        (t) => t.status === "OPEN" && (t.instrument === profile.id || t.id.includes(profile.id)),
+      );
+      if (match) return match;
+    }
+    return trades.find((t) => t.status === "OPEN" && t.id.startsWith(tradeKey)) ?? null;
+  }, [trades, tradeKey, m.serverTrades, profile.id]);
+
+  const allRunnerOpenTrades = useMemo(() => {
+    if (!runnerState?.openTrades) return [];
+    return Object.entries(runnerState.openTrades).filter(
+      ([_, tr]) => tr && tr.status === "OPEN",
+    );
+  }, [runnerState]);
 
   return (
-    <div className="flex min-h-screen flex-col bg-background text-foreground font-mono">
+    <div className="flex min-h-screen flex-col bg-background text-foreground">
       {/* Top Header */}
-      <header className="flex h-12 shrink-0 items-center justify-between border-b border-border px-3 text-xs bg-card/60 backdrop-blur">
+      <header className="sticky top-0 z-20 flex h-14 items-center justify-between border-b border-border bg-card/95 px-4 backdrop-blur">
         <div className="flex items-center gap-3">
-          <div className="flex items-center gap-1.5">
-            <span className="font-bold text-base tracking-wider text-primary">TRADEWALL</span>
-            <span className="rounded bg-primary/10 px-1.5 py-0.5 text-[10px] font-bold text-primary">DESK</span>
-          </div>
+          <Link to="/" className="flex items-center gap-2">
+            <span className="text-base font-extrabold tracking-wider text-primary">TRADEWALL</span>
+            <span className="rounded bg-primary/20 px-1.5 py-0.5 text-[10px] font-bold text-primary">
+              DESK
+            </span>
+          </Link>
 
           <span className="text-muted-foreground">·</span>
 
@@ -167,7 +179,7 @@ export function Dashboard() {
             <ChevronDown className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
           </div>
 
-          {/* Bold LTP of the Selected Commodity */}
+          {/* LTP of the Selected Commodity */}
           {currentPrice > 0 && (
             <div className="flex items-baseline gap-1.5 px-2.5 py-1 rounded bg-secondary/40 border border-border">
               <span className="text-muted-foreground text-[10px] font-semibold uppercase">LTP</span>
@@ -243,7 +255,7 @@ export function Dashboard() {
 
       {/* Main Workspace */}
       <div className="grid flex-1 grid-cols-1 gap-3 p-3 lg:grid-cols-12">
-        {/* Left Column (8-9 cols): Pulse, Chart, 3-Tier Grid */}
+        {/* Left Column: Pulse, Chart, 3-Tier Grid */}
         <div className="space-y-3 lg:col-span-8 xl:col-span-9">
           {/* 1. Left Top: Desk Pulse */}
           {p && (
@@ -274,6 +286,18 @@ export function Dashboard() {
             </div>
           )}
 
+          {/* Waiting for Scan Notice (if no candles yet) */}
+          {m.candles.length === 0 && (
+            <div className="rounded-lg border border-dashed border-border bg-secondary/20 p-4 text-center">
+              <p className="text-sm font-semibold text-foreground">
+                No scan data recorded yet for {profile.label}
+              </p>
+              <p className="text-xs text-muted-foreground mt-1">
+                Trigger a scan from GitHub Actions (&quot;Run workflow&quot;) or wait for the next scheduled market scan.
+              </p>
+            </div>
+          )}
+
           {/* 2. Left Middle: Price Chart */}
           <div className="rounded-lg border border-border bg-card p-3 shadow-sm min-h-[380px]">
             <PriceChart
@@ -283,7 +307,7 @@ export function Dashboard() {
             />
           </div>
 
-          {/* 3. Left Bottom: 3-Tier Confluence Grid (Spacious full-width view) */}
+          {/* 3. Left Bottom: 3-Tier Confluence Grid */}
           {ev && (
             <div className="rounded-lg border border-border bg-card/60 p-3 shadow-sm">
               <TierPanel ev={ev} />
@@ -291,7 +315,7 @@ export function Dashboard() {
           )}
         </div>
 
-        {/* Right Column (3-4 cols): Monitor & Sidebar Tabs */}
+        {/* Right Column: Monitor & Sidebar Tabs */}
         <div className="space-y-3 lg:col-span-4 xl:col-span-3">
           {/* Active Trade Monitor */}
           <TradeMonitor trade={activeTrade ?? null} price={currentPrice} />
@@ -384,7 +408,7 @@ export function Dashboard() {
                 ) : undefined
               }
             >
-              <MarketTapeTable snapshots={snapshots} onClear={handleClearSnapshots} />
+              <MarketTapeTable snapshots={snapshots} />
             </Panel>
           )}
 
