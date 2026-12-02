@@ -43,7 +43,7 @@ export function SettingsDialog({
     setBusy("test");
     try {
       await call({ data: { clientId: f.clientId, token: f.token, action: "profile" } });
-      toast.success("Dhan connection OK");
+      toast.success("Dhan credentials valid & ready for GitHub Secrets");
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Connection failed");
     } finally {
@@ -58,7 +58,7 @@ export function SettingsDialog({
         data: { clientId: f.clientId, token: f.token, action: "scrip", payload: { instrument: f.instrument } },
       })) as { securityId: string; symbol: string; expiry: string };
       setFut(r.securityId, `${r.symbol} (exp ${r.expiry.slice(0, 10)})`);
-      toast.success(`Found ${r.symbol} · ID ${r.securityId}`);
+      toast.success(`Found ${r.symbol} · Security ID: ${r.securityId}`);
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Lookup failed");
     } finally {
@@ -66,109 +66,84 @@ export function SettingsDialog({
     }
   };
 
-  const age = settings.tokenSavedAt ? (Date.now() - settings.tokenSavedAt) / 3600000 : null;
-
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-lg">
+      <DialogContent className="max-w-md font-mono">
         <DialogHeader>
-          <DialogTitle className="font-mono">Desk Settings & GitHub Sync</DialogTitle>
-          <DialogDescription>DhanHQ v2 credentials and GitHub runner sync configuration.</DialogDescription>
+          <DialogTitle>Desk Utilities & Rollover</DialogTitle>
+          <DialogDescription>
+            All visitors read live scans from GitHub Actions. Use these tools for contract rollovers and token tests.
+          </DialogDescription>
         </DialogHeader>
-        <div className="grid gap-3">
-          <div className="grid grid-cols-3 gap-1.5">
-            {([
-              { id: "demo", label: "Demo Sim" },
-              { id: "browser", label: "Browser Direct" },
-              { id: "live", label: "Cloud Sync" },
-            ] as const).map((m) => (
-              <Button
-                key={m.id}
-                size="sm"
-                variant={f.mode === m.id ? "default" : "outline"}
-                onClick={() => setF({ ...f, mode: m.id })}
-              >
-                {m.label}
-              </Button>
-            ))}
-          </div>
-          <p className="text-xs text-muted-foreground">
-            {f.mode === "browser"
-              ? "⚡ Browser Direct: Pulls live Dhan candles & option chain on demand while the tab is open. Works with 0 database credits."
-              : f.mode === "live"
-              ? "☁ Cloud Sync: Reads shared server database synced by background cron."
-              : "🎮 Demo Sim: Pure offline market simulator for strategy review."}
-          </p>
 
-          <div className="grid gap-1.5">
-            <Label>Client ID</Label>
-            <Input
-              value={f.clientId}
-              onChange={(e) => setF({ ...f, clientId: e.target.value })}
-              placeholder="1000000001"
-              className="font-mono"
-            />
-          </div>
-
-          <div className="grid gap-1.5">
-            <Label>Access Token (24h)</Label>
-            <Input
-              type="password"
-              value={f.token}
-              onChange={(e) => setF({ ...f, token: e.target.value })}
-              placeholder="eyJ0eXAiOiJKV1Qi…"
-              className="font-mono"
-            />
-            {age != null && (
-              <span className={`text-xs ${age > 24 ? "text-bear" : "text-muted-foreground"}`}>
-                Saved {age.toFixed(1)}h ago{age > 24 ? " — likely expired" : ""}
-              </span>
-            )}
-          </div>
-
-          <div className="grid gap-1.5">
-            <Label>{inst.label} near-month futures Security ID</Label>
+        <div className="grid gap-3 text-xs">
+          {/* Near-month Futures Auto Lookup */}
+          <div className="grid gap-1.5 p-2.5 rounded border border-border bg-card/60">
+            <Label className="text-xs font-semibold">{inst.label} Near-Month Contract ID</Label>
             <div className="flex gap-2">
               <Input
                 value={fut.futId}
                 onChange={(e) => setFut(e.target.value, "")}
                 placeholder="e.g. 436558"
-                className="font-mono"
+                className="font-mono text-xs"
               />
-              <Button variant="outline" onClick={lookup} disabled={!!busy}>
+              <Button size="sm" variant="outline" onClick={lookup} disabled={!!busy || !f.token}>
                 {busy === "scrip" ? "Searching…" : "Auto lookup"}
               </Button>
             </div>
-            {fut.futSymbol && <span className="text-xs text-muted-foreground">{fut.futSymbol}</span>}
-          </div>
-
-          <div className="grid gap-1.5 pt-2 border-t border-border">
-            <Label>GitHub Repository for Runner Sync</Label>
-            <Input
-              value={f.githubRepo ?? ""}
-              onChange={(e) => setF({ ...f, githubRepo: e.target.value })}
-              placeholder="username/tradewall"
-              className="font-mono text-xs"
-            />
-            <span className="text-xs text-muted-foreground">
-              Enter <code>owner/repo</code> to pull runner open trades, autopsies, and the 5M option tape from the <code>market-state</code> branch.
+            {fut.futSymbol && <span className="text-[11px] text-muted-foreground">{fut.futSymbol}</span>}
+            <span className="text-[10px] text-muted-foreground">
+              Run Auto-lookup at month-end expiry to get the contract ID.
             </span>
           </div>
 
-          <div className="flex justify-between gap-2 pt-2">
-            <Button variant="outline" onClick={test} disabled={!!busy || !f.token}>
-              {busy === "test" ? "Testing…" : "Test connection"}
-            </Button>
+          {/* Test 24h Dhan Token */}
+          <div className="grid gap-1.5 p-2.5 rounded border border-border bg-card/60">
+            <Label className="text-xs font-semibold">Test DhanHQ Token</Label>
+            <Input
+              value={f.clientId}
+              onChange={(e) => setF({ ...f, clientId: e.target.value })}
+              placeholder="Client ID (e.g. 1000000001)"
+              className="font-mono text-xs mb-1.5"
+            />
+            <Input
+              type="password"
+              value={f.token}
+              onChange={(e) => setF({ ...f, token: e.target.value })}
+              placeholder="Paste 24h token to verify"
+              className="font-mono text-xs"
+            />
+            <div className="flex justify-end pt-1">
+              <Button size="sm" variant="outline" onClick={test} disabled={!!busy || !f.token}>
+                {busy === "test" ? "Verifying…" : "Test connection"}
+              </Button>
+            </div>
+          </div>
+
+          {/* Offline Demo Toggle */}
+          <div className="flex items-center justify-between p-2 rounded border border-border">
+            <div>
+              <div className="font-semibold text-xs">Offline Demo Simulator</div>
+              <div className="text-[10px] text-muted-foreground">Simulate synthetic ticks when market is closed</div>
+            </div>
             <Button
+              size="sm"
+              variant={f.mode === "demo" ? "default" : "outline"}
+              onClick={() => setF({ ...f, mode: f.mode === "demo" ? "browser" : "demo" })}
+            >
+              {f.mode === "demo" ? "Active" : "Enable"}
+            </Button>
+          </div>
+
+          <div className="flex justify-end gap-2 pt-2">
+            <Button
+              size="sm"
               onClick={() => {
-                onSave({
-                  ...f,
-                  tokenSavedAt: f.token !== settings.token ? Date.now() : settings.tokenSavedAt,
-                });
+                onSave(f);
                 onOpenChange(false);
               }}
             >
-              Save
+              Done
             </Button>
           </div>
         </div>
