@@ -6,8 +6,12 @@
  * 2. Fetches live 5m candles + option chain from Dhan v2
  * 3. Evaluates pure TradeWall strategy engine (A+/AAA+ confluence gates)
  * 4. Records continuous 5M Option Tape snapshots (ATM ±5 strikes, GEX, POC)
- * 5. Tracks open trades (breakeven ratchet, trailing SL, T1 partial profit, T2 exit, EOD square-off)
- * 6. Sends instant alerts to Telegram (Personal + Group)
+ * 5. Sends Telegram alerts for:
+ *    - Confirmed Reversal Radar patterns (even if trade entry is standing by)
+ *    - New A+/AAA+ live trade signals
+ *    - Active trade trailing/partial/target/stop updates
+ *    - Session EOD square-offs
+ * 6. Tracks open trades (breakeven ratchet, trailing SL, T1 partial profit, T2 exit, EOD square-off)
  * 7. Saves state back to state.json
  */
 
@@ -23,6 +27,7 @@ import { extractMarketSnapshot, type MarketTapeSnapshot } from "../src/lib/snaps
 
 interface RunnerState {
   lastClosedT: Record<string, number>;
+  lastReversalT?: Record<string, number>;
   openTrades: Record<string, Trade>;
   futScrips: Record<string, { id: string; symbol: string; expiry: string }>;
   closedTrades: Trade[];
@@ -37,6 +42,7 @@ function loadState(): RunnerState {
       const data = JSON.parse(readFileSync(STATE_FILE, "utf-8"));
       return {
         lastClosedT: data.lastClosedT ?? {},
+        lastReversalT: data.lastReversalT ?? {},
         openTrades: data.openTrades ?? {},
         futScrips: data.futScrips ?? {},
         closedTrades: data.closedTrades ?? [],
@@ -46,14 +52,20 @@ function loadState(): RunnerState {
       console.warn("Could not parse state.json, initializing fresh state:", e);
     }
   }
-  return { lastClosedT: {}, openTrades: {}, futScrips: {}, closedTrades: [], snapshots: {} };
+  return {
+    lastClosedT: {},
+    lastReversalT: {},
+    openTrades: {},
+    futScrips: {},
+    closedTrades: [],
+    snapshots: {},
+  };
 }
 
 function saveState(s: RunnerState) {
-  // Cap history to keep state.json compact
   s.closedTrades = s.closedTrades.slice(-50);
   for (const k of Object.keys(s.snapshots)) {
-    s.snapshots[k] = (s.snapshots[k] ?? []).slice(-150);
+    s.snapshots[k] = (s.snapshots[k] ?? []).slice(0, 150);
   }
   writeFileSync(STATE_FILE, JSON.stringify(s, null, 2), "utf-8");
 }
@@ -112,7 +124,7 @@ async function main() {
 
   const notify = async (html: string) => {
     if (!botToken || !chatIds.length) {
-      console.log("[Telegram disabled / no bot token] Alert payload:\n", html);
+      console.log("[Telegram disabled / no bot token configured] Alert payload:\n", html);
       return;
     }
     await sendTelegram(botToken, chatIds, html);
@@ -127,7 +139,7 @@ async function main() {
     const id = P.id;
 
     if (!isInSessionFor(P, now)) {
-      console.log(`[${id}] Market is currently outside active trading session.`);
+      console.log(`[${id}] Outside active trading session.`);
       continue;
     }
 
@@ -191,7 +203,7 @@ async function main() {
 
       const ev = evaluate(closed, chain, P, now, DEFAULT_FLAGS);
 
-      // Record 5M Option Tape Snapshot
+      // 1. Record 5M Option Tape Snapshot (newest snapshot at index 0)
       if (hasNewCandle && chain.length > 0) {
         try {
           const snap = extractMarketSnapshot(id, lastClosed.t, ev);
@@ -206,7 +218,34 @@ async function main() {
         }
       }
 
-      // Session Square-off
+      // 2. Reversal Radar Instant Telegram Alert (Sends even when auto-trade is standing by)
+      if (ev.reversal?.isQualified && ev.reversal.reversalSignal) {
+        const lastRevAlert = state.lastReversalT?.[id] ?? 0;
+        if (lastClosed.t > lastRevAlert) {
+          if (!state.lastReversalT) state.lastReversalT = {};
+          state.lastReversalT[id] = lastClosed.t;
+
+          const rev = ev.reversal;
+          const sig = rev.reversalSignal;
+          const isTradeEntered = Boolean(ev.signal && ev.signal.setupType === "SESSION_ABSORPTION_REVERSAL");
+          const statusText = isTradeEntered
+            ? "✅ <b>Auto-trade Qualified & Opened</b>"
+            : "⚠️ <b>Standby / Watchlist</b> (Blocked by 1H FVG Roadblock or HTF Structure)";
+
+          await notify(
+            `⚡ <b>${id} · REVERSAL RADAR DETECTED</b>\n` +
+            `Pattern: <b>${rev.stage}</b> (${sig.dir} ${sig.grade} ${rev.confidenceScore ?? sig.confidence}%)\n` +
+            `Swept Level: <code>${rev.targetLevel}</code> (${rev.levelSource})\n` +
+            `Entry: <code>${sig.entry}</code> · SL: <code>${sig.sl}</code>\n` +
+            `T1: <code>${sig.t1}</code> · T2: <code>${sig.t2}</code>\n` +
+            `Execution Status: ${statusText}\n` +
+            `Evidence: <i>${sig.evidence.slice(0, 3).join(", ")}</i>`
+          );
+          console.log(`[${id}] Reversal Radar alert sent to Telegram.`);
+        }
+      }
+
+      // 3. Session Square-off
       if (squareOffDueFor(P, now)) {
         if (state.openTrades[id]) {
           const cur = state.openTrades[id];
@@ -224,7 +263,7 @@ async function main() {
         continue;
       }
 
-      // Step Active Trade
+      // 4. Step Active Trade
       if (state.openTrades[id]) {
         const cur = state.openTrades[id];
         const next = stepTrade(cur, lastClosed, { fvgs: ev.fvgs, cvdSlope: ev.cvdSlope, swings: ev.ms.swings });
@@ -253,7 +292,7 @@ async function main() {
         continue;
       }
 
-      // Scan New Signal
+      // 5. Scan New Live Trade Signal
       if (!hasNewCandle) {
         console.log(`[${id}] Candle at ${lastClosed.t} already evaluated. Standing by.`);
         continue;
