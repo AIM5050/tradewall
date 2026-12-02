@@ -174,6 +174,7 @@ export function useMarket(
     let alive = true;
     const profile = activeProfile ?? INSTRUMENTS[settings.instrument as InstrumentId] ?? INSTRUMENTS.CRUDEOIL;
     const instrumentId = activeProfile?.id ?? settings.instrument;
+    const fut = activeFut(settings, instrumentId);
 
     // 1. DEMO SIMULATION
     if (settings.mode === "demo") {
@@ -205,12 +206,11 @@ export function useMarket(
       return () => clearInterval(id);
     }
 
-    // 2. ZERO-CREDIT GITHUB RUNNER (PRIORITY) OR BROWSER DIRECT FALLBACK
+    // 2. GITHUB RUNNER (PRIORITY) OR BROWSER DIRECT FALLBACK
     if (settings.mode === "browser") {
-      const fut = activeFut(settings, instrumentId);
-
-      // ALWAYS prefer GitHub Actions state if it contains candles for this instrument
       const rMarket = runnerState?.market?.[instrumentId];
+
+      // If GitHub runner has candles for THIS instrument, display them
       if (rMarket && rMarket.candles && rMarket.candles.length > 0) {
         setM({
           candles: rMarket.candles,
@@ -228,7 +228,7 @@ export function useMarket(
         return;
       }
 
-      // If GitHub runner doesn't have data, and local browser has credentials for THIS instrument
+      // If GitHub runner doesn't have data, check for local credentials for THIS instrument
       const hasDirectCreds = Boolean(settings.clientId && settings.token && fut.futId);
       if (hasDirectCreds) {
         const pollDirect = async () => {
@@ -243,8 +243,7 @@ export function useMarket(
               },
             });
             if (!alive) return;
-            setM((p) => ({
-              ...p,
+            setM({
               candles: f.candles,
               chain: f.chain,
               ltp: f.ltp ?? f.candles.at(-1)?.c ?? null,
@@ -252,21 +251,42 @@ export function useMarket(
               status: "ok",
               error: null,
               lastUpdate: Date.now(),
+              nextRefreshIn: POLL_MS,
               serverTrades: [],
               tokenSavedAt: settings.tokenSavedAt,
               futSymbol: fut.futSymbol,
-            }));
+            });
           } catch (err: unknown) {
             if (!alive) return;
-            setM((p) => ({
-              ...p,
+            setM({
+              candles: [],
+              chain: [],
+              ltp: null,
               status: "error",
               error: err instanceof Error ? err.message : String(err),
-            }));
+              lastUpdate: null,
+              nextRefreshIn: POLL_MS,
+              expiry: null,
+              serverTrades: [],
+              tokenSavedAt: null,
+              futSymbol: fut.futSymbol,
+            });
           }
         };
 
-        setM((p) => ({ ...p, status: "loading", candles: [], chain: [], expiry: null }));
+        setM({
+          candles: [],
+          chain: [],
+          ltp: null,
+          status: "loading",
+          error: null,
+          lastUpdate: null,
+          nextRefreshIn: 0,
+          expiry: null,
+          serverTrades: [],
+          tokenSavedAt: null,
+          futSymbol: fut.futSymbol,
+        });
         pollDirect();
         nextAt.current = Date.now() + POLL_MS;
         const id = setInterval(() => {
@@ -279,13 +299,21 @@ export function useMarket(
         };
       }
 
-      // Neither GitHub state nor local direct feed available for this instrument
-      setM((p) => ({
-        ...p,
-        status: p.candles.length ? "ok" : "loading",
-        error: p.candles.length ? null : "Waiting for next GitHub Actions scan...",
+      // Neither GitHub state nor local direct feed available for this instrument:
+      // Reset state completely to prevent cross-instrument contamination!
+      setM({
+        candles: [],
+        chain: [],
+        ltp: null,
+        status: "loading",
+        error: `Waiting for GitHub Actions scan for ${profile.label}...`,
+        lastUpdate: null,
+        nextRefreshIn: 60000,
+        expiry: null,
+        serverTrades: [],
+        tokenSavedAt: null,
         futSymbol: fut.futSymbol,
-      }));
+      });
       return;
     }
 
@@ -294,9 +322,8 @@ export function useMarket(
       try {
         const f = await callCloud({ data: { instrument: instrumentId } });
         if (!alive) return;
-        const err = f.paused ?? (f.configured ? (f.status === "error" ? f.error : null) : `Live feed not configured — set Dhan details for ${profile.label} on the Admin page`);
-        setM((p) => ({
-          ...p,
+        const err = f.paused ?? (f.configured ? (f.status === "error" ? f.error : null) : `Live feed not configured`);
+        setM({
           candles: f.candles,
           chain: f.chain,
           ltp: f.ltp ?? f.candles.at(-1)?.c ?? null,
@@ -304,21 +331,42 @@ export function useMarket(
           status: err && !f.candles.length ? "error" : "ok",
           error: err,
           lastUpdate: f.updatedAt ? Date.parse(f.updatedAt) : null,
+          nextRefreshIn: POLL_MS,
           serverTrades: f.trades,
           tokenSavedAt: f.tokenSavedAt ? Date.parse(f.tokenSavedAt) : null,
           futSymbol: f.futSymbol,
-        }));
+        });
       } catch (err: unknown) {
         if (!alive) return;
-        setM((p) => ({
-          ...p,
+        setM({
+          candles: [],
+          chain: [],
+          ltp: null,
           status: "error",
           error: err instanceof Error ? err.message : String(err),
-        }));
+          lastUpdate: null,
+          nextRefreshIn: POLL_MS,
+          expiry: null,
+          serverTrades: [],
+          tokenSavedAt: null,
+          futSymbol: fut.futSymbol,
+        });
       }
     };
 
-    setM((p) => ({ ...p, status: "loading", candles: [], chain: [], expiry: null }));
+    setM({
+      candles: [],
+      chain: [],
+      ltp: null,
+      status: "loading",
+      error: null,
+      lastUpdate: null,
+      nextRefreshIn: 0,
+      expiry: null,
+      serverTrades: [],
+      tokenSavedAt: null,
+      futSymbol: fut.futSymbol,
+    });
     pollCloud();
     nextAt.current = Date.now() + POLL_MS;
     const id = setInterval(() => {
