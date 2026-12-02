@@ -16,6 +16,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
+          token: ${{ secrets.GITHUB_TOKEN }}
           fetch-depth: 0
 
       - name: Fetch persistent state
@@ -49,12 +50,22 @@ jobs:
 
       - name: Persist state to market-state branch
         run: |
+          if [ ! -f state.json ]; then
+            echo "state.json not found, skipping branch persist."
+            exit 0
+          fi
+
+          # Safe copy so git rm does not delete state.json
+          cp state.json /tmp/state.json
+
           git config --global user.name "TradeWall Scanner"
           git config --global user.email "scanner@tradewall.local"
+
           git checkout --orphan temp-state
           git rm -rf . > /dev/null 2>&1 || true
+          cp /tmp/state.json state.json
+
           git add state.json
-          git commit -m "chore: update scanner state [skip ci]" || true
-          git branch -D market-state 2>/dev/null || true
-          git branch -m market-state
-          git push -f origin market-state || true
+          git commit -m "chore: update scanner state [skip ci]" || echo "No state changes to commit"
+          git branch -M market-state
+          git push -f origin market-state
