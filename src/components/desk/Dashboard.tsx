@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "@tanstack/react-router";
-import { BookOpen, ChevronDown, Sliders, RefreshCw, TrendingUp } from "lucide-react";
+import { BookOpen, ChevronDown, Sliders, RefreshCw } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -71,7 +71,10 @@ export function Dashboard() {
       }
 
       if (data.snapshots && data.snapshots[settings.instrument]) {
-        setSnapshots(data.snapshots[settings.instrument] || []);
+        const clean = (data.snapshots[settings.instrument] || []).filter(
+          (s) => !s.instrument || s.instrument === settings.instrument,
+        );
+        setSnapshots(clean);
       }
     } catch (err) {
       console.warn("Could not sync state from GitHub:", err);
@@ -87,11 +90,12 @@ export function Dashboard() {
   }, [settings.githubRepo, settings.githubToken, settings.instrument]);
 
   useEffect(() => {
-    if (runnerState?.snapshots?.[settings.instrument]) {
-      setSnapshots(runnerState.snapshots[settings.instrument] || []);
-    } else {
-      setSnapshots(getLocalSnapshots(settings.instrument) || []);
-    }
+    const raw = runnerState?.snapshots?.[settings.instrument]?.length
+      ? runnerState.snapshots[settings.instrument]
+      : getLocalSnapshots(settings.instrument);
+    // Sanitize: ensure only snapshots belonging to this exact instrument are shown
+    const clean = (raw || []).filter((s) => !s.instrument || s.instrument === settings.instrument);
+    setSnapshots(clean);
   }, [settings.instrument, runnerState]);
 
   const ev = useMemo(
@@ -99,9 +103,11 @@ export function Dashboard() {
     [lastClosedT, m.chain.length > 0, closed.length > 20, profile.id, closed.at(-1)?.c],
   );
 
-  // Capture local snapshot if browser is open
+  // Capture local snapshot in Browser Direct mode, guarded against race conditions during instrument switch
   useEffect(() => {
-    if (!ev || lastClosedT == null || m.chain.length === 0) return;
+    if (!ev || lastClosedT == null || m.chain.length === 0 || ev.profile.id !== settings.instrument) {
+      return;
+    }
     const snap = extractMarketSnapshot(settings.instrument, lastClosedT, ev);
     const updated = saveLocalSnapshot(snap);
     if (!runnerState?.snapshots?.[settings.instrument]?.length) {
@@ -171,26 +177,7 @@ export function Dashboard() {
   const p = ev ? deskPulse(ev) : null;
   const enabledIds = ["CRUDEOIL", "NIFTY", "BANKNIFTY", "GOLDM", "SILVERM", "NATURALGAS", "COPPER"];
   const allRunnerOpenTrades = Object.entries(runnerState?.openTrades ?? {});
-  const currentPrice = m.ltp ?? closed.at(-1)?.c ?? 0;
-
-  // Prices for all commodities (from current feed or runner's latest snapshot)
-  const commodityPrices = useMemo(() => {
-    const prices: Record<string, number | null> = {};
-    for (const id of enabledIds) {
-      if (id === settings.instrument && currentPrice > 0) {
-        prices[id] = currentPrice;
-      } else {
-        const runnerSnap = runnerState?.snapshots?.[id]?.at(-1);
-        if (runnerSnap?.price) {
-          prices[id] = runnerSnap.price;
-        } else {
-          const localSnap = getLocalSnapshots(id)?.at(-1);
-          prices[id] = localSnap?.price ?? null;
-        }
-      }
-    }
-    return prices;
-  }, [settings.instrument, currentPrice, runnerState]);
+  const currentPrice = m.status === "loading" ? 0 : (m.ltp ?? closed.at(-1)?.c ?? 0);
 
   // Session day high & low for active commodity
   const sessionHigh = closed.length ? Math.max(...closed.map((c) => c.h)) : currentPrice;
@@ -207,7 +194,7 @@ export function Dashboard() {
               <span className="rounded bg-primary/10 px-1.5 py-0.5 font-mono text-[10px] font-bold text-primary">DESK</span>
             </div>
 
-            {/* Instrument Dropdown with Live Price */}
+            {/* Instrument Dropdown */}
             <div className="relative">
               <select
                 value={settings.instrument}
@@ -216,10 +203,9 @@ export function Dashboard() {
               >
                 {enabledIds.map((id) => {
                   const inst = INSTRUMENTS[id as keyof typeof INSTRUMENTS];
-                  const price = commodityPrices[id];
                   return (
                     <option key={id} value={id}>
-                      {inst?.label ?? id} {price ? `(₹${price.toLocaleString("en-IN")})` : ""}
+                      {inst?.label ?? id}
                     </option>
                   );
                 })}
@@ -228,7 +214,7 @@ export function Dashboard() {
             </div>
 
             {/* Prominent Active Commodity LTP Display */}
-            {currentPrice > 0 && (
+            {currentPrice > 0 ? (
               <div className="flex items-center gap-2 rounded bg-muted/50 border border-border/80 px-2.5 py-0.5 font-mono">
                 <span className="text-xs font-bold text-foreground">
                   ₹{currentPrice.toLocaleString("en-IN", { minimumFractionDigits: currentPrice < 1000 ? 2 : 1, maximumFractionDigits: 2 })}
@@ -236,6 +222,11 @@ export function Dashboard() {
                 <span className="text-[10px] text-muted-foreground hidden sm:inline">
                   H: {sessionHigh} · L: {sessionLow}
                 </span>
+              </div>
+            ) : (
+              <div className="flex items-center gap-1.5 rounded bg-muted/30 border border-border/50 px-2.5 py-0.5 font-mono text-xs text-muted-foreground">
+                <span className="inline-block h-2 w-2 rounded-full bg-amber-400 animate-pulse" />
+                <span>Loading feed...</span>
               </div>
             )}
 
@@ -253,20 +244,20 @@ export function Dashboard() {
               {settings.mode === "browser" ? "Browser Direct" : settings.mode === "live" ? "Cloud Sync" : "Demo"}
             </span>
 
-            {/* Runner Open Trades Ribbon */}
+            {/* Active Trades Across All Commodities */}
             {allRunnerOpenTrades.length > 0 && (
               <div className="hidden sm:flex items-center gap-2 pl-2 border-l border-border">
-                <span className="font-mono text-[10px] text-muted-foreground">RUNNER:</span>
+                <span className="font-mono text-[10px] text-muted-foreground">ACTIVE TRADES:</span>
                 {allRunnerOpenTrades.map(([instId, tr]) => (
                   <button
                     key={instId}
                     onClick={() => saveSettings({ ...settings, instrument: instId as any })}
                     className={cn(
-                      "flex items-center gap-1.5 rounded px-2 py-0.5 font-mono text-[10px] font-bold transition",
+                      "flex items-center gap-1.5 rounded px-2 py-0.5 font-mono text-[10px] font-bold transition cursor-pointer",
                       tr.dir === "BUY"
                         ? "bg-emerald-500/20 text-emerald-400 border border-emerald-500/40"
                         : "bg-rose-500/20 text-rose-400 border border-rose-500/40",
-                      settings.instrument === instId && "ring-1 ring-primary"
+                      settings.instrument === instId && "ring-1 ring-primary",
                     )}
                   >
                     <span>{instId}</span>
@@ -310,52 +301,6 @@ export function Dashboard() {
         </div>
       </header>
 
-      {/* ALL COMMODITIES & INSTRUMENTS TICKER RIBBON (LTP BAR) */}
-      <div className="border-b border-border bg-card/60 backdrop-blur px-4 py-1.5 overflow-x-auto scrollbar-none">
-        <div className="flex items-center gap-2 min-w-max">
-          <span className="flex items-center gap-1 text-[10px] font-mono text-muted-foreground uppercase font-bold mr-1">
-            <TrendingUp className="h-3 w-3 text-primary" />
-            LTP:
-          </span>
-          {enabledIds.map((id) => {
-            const inst = INSTRUMENTS[id as keyof typeof INSTRUMENTS];
-            const price = commodityPrices[id];
-            const isSelected = settings.instrument === id;
-            const hasTrade = runnerState?.openTrades?.[id];
-
-            return (
-              <button
-                key={id}
-                onClick={() => saveSettings({ ...settings, instrument: id as any })}
-                className={cn(
-                  "flex items-center gap-2 rounded px-2.5 py-1 font-mono text-xs transition border cursor-pointer",
-                  isSelected
-                    ? "bg-primary/15 text-primary border-primary/50 font-bold shadow-sm"
-                    : "bg-background/80 text-foreground border-border hover:bg-muted/80"
-                )}
-              >
-                <span className="text-[11px] font-semibold">{inst?.label ?? id}</span>
-                <span className="font-bold">
-                  {price != null
-                    ? `₹${price.toLocaleString("en-IN", { minimumFractionDigits: price < 1000 ? 2 : 1, maximumFractionDigits: 2 })}`
-                    : "—"}
-                </span>
-                {hasTrade && (
-                  <span
-                    className={cn(
-                      "rounded px-1 text-[9px] font-bold uppercase",
-                      hasTrade.dir === "BUY" ? "bg-emerald-500/20 text-emerald-400" : "bg-rose-500/20 text-rose-400"
-                    )}
-                  >
-                    {hasTrade.dir}
-                  </span>
-                )}
-              </button>
-            );
-          })}
-        </div>
-      </div>
-
       {/* Main Workspace */}
       <div className="grid flex-1 grid-cols-1 gap-3 p-3 lg:grid-cols-12">
         <div className="space-y-3 lg:col-span-8 xl:col-span-9">
@@ -398,7 +343,7 @@ export function Dashboard() {
                 "flex-1 rounded py-1 font-mono text-xs font-bold transition",
                 sideTab === "walls"
                   ? "bg-background text-foreground shadow-sm"
-                  : "text-muted-foreground hover:text-foreground"
+                  : "text-muted-foreground hover:text-foreground",
               )}
             >
               Walls
@@ -409,7 +354,7 @@ export function Dashboard() {
                 "flex-1 rounded py-1 font-mono text-xs font-bold transition",
                 sideTab === "profile"
                   ? "bg-background text-foreground shadow-sm"
-                  : "text-muted-foreground hover:text-foreground"
+                  : "text-muted-foreground hover:text-foreground",
               )}
             >
               Auction
@@ -420,7 +365,7 @@ export function Dashboard() {
                 "flex-1 rounded py-1 font-mono text-xs font-bold transition",
                 sideTab === "tape"
                   ? "bg-background text-foreground shadow-sm"
-                  : "text-muted-foreground hover:text-foreground"
+                  : "text-muted-foreground hover:text-foreground",
               )}
             >
               5M Tape
@@ -431,7 +376,7 @@ export function Dashboard() {
                 "flex-1 rounded py-1 font-mono text-xs font-bold transition",
                 sideTab === "reversals"
                   ? "bg-background text-primary shadow-sm"
-                  : "text-muted-foreground hover:text-foreground"
+                  : "text-muted-foreground hover:text-foreground",
               )}
             >
               Reversals ⚡
@@ -448,7 +393,6 @@ export function Dashboard() {
           {sideTab === "tape" && (
             <MarketTapeTable
               snapshots={snapshots}
-              instrument={settings.instrument}
               onClear={handleClearSnapshots}
             />
           )}
