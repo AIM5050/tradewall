@@ -1,15 +1,15 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Link } from "@tanstack/react-router";
 import { BookOpen, ChevronDown, Sliders, RefreshCw } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import { evaluate, openTrade, stepTrade, deskPulse, type Trade } from "@/lib/engine";
+import { evaluate, deskPulse, type Trade } from "@/lib/engine";
 import { useJournal, useMarket, useSettings, type RunnerSyncData } from "@/hooks/use-desk";
 import { INSTRUMENTS, type InstrumentProfile } from "@/lib/instruments";
 import { builtinProfile } from "@/lib/instrument-row";
 import { PriceChart } from "./PriceChart";
-import { TierPanel, TradeMonitor, WallMap } from "./Widgets";
+import { Panel, TierPanel, TradeMonitor, WallMap } from "./Widgets";
 import { AuctionGauge, VolumeProfileLadder, useSessionAuction } from "./Auction";
 import { SettingsDialog } from "./SettingsDialog";
 import { MarketTapeTable } from "./MarketTapeTable";
@@ -39,8 +39,7 @@ export function Dashboard() {
 
   const m = useMarket(settings, profile, runnerState);
   const tradeKey = `${settings.mode}-${profile.id}-`;
-  const { trades, upsert, mergeTrades } = useJournal();
-  const [alerts, setAlerts] = useState<{ t: number; text: string; kind: string }[]>([]);
+  const { trades, mergeTrades } = useJournal();
   const closed = useMemo(() => m.candles.slice(0, -1), [m.candles]);
   const lastClosedT = closed.at(-1)?.t;
   const auction = useSessionAuction(closed);
@@ -102,7 +101,7 @@ export function Dashboard() {
     [lastClosedT, m.chain.length > 0, closed.length > 20, profile.id, closed.at(-1)?.c],
   );
 
-  // Capture local snapshot in Browser Direct mode, guarded against instrument race conditions
+  // Capture local snapshot in Browser Direct mode
   useEffect(() => {
     if (!ev || lastClosedT == null || m.chain.length === 0 || ev.profile.id !== settings.instrument) {
       return;
@@ -138,6 +137,9 @@ export function Dashboard() {
     }
     return trades.filter((t) => t.status === "OPEN");
   }, [runnerState, trades]);
+
+  const currentPrice = m.ltp ?? closed.at(-1)?.c ?? 0;
+  const pulse = ev ? deskPulse(ev) : null;
 
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-background text-foreground font-mono">
@@ -249,14 +251,8 @@ export function Dashboard() {
           <div className="flex-[6] min-h-[300px] rounded-lg border border-border bg-card/40 overflow-hidden relative">
             <PriceChart
               candles={m.candles}
-              profile={profile}
-              ltp={m.ltp}
-              status={m.status}
-              error={m.error}
-              activeTrade={activeTrade}
-              wallPut={ev?.walls.putWall.price}
-              wallCall={ev?.walls.callWall.price}
-              maxPain={ev?.walls.maxPain}
+              ev={ev}
+              trade={activeTrade ?? null}
             />
           </div>
 
@@ -321,38 +317,29 @@ export function Dashboard() {
             </div>
 
             <div className="flex-1 overflow-auto p-2">
-              {sideTab === "walls" && ev && (
-                <WallMap walls={ev.walls} profile={profile} ltp={m.ltp ?? closed.at(-1)?.c ?? 0} />
+              {sideTab === "walls" && (
+                ev ? <WallMap ev={ev} /> : <div className="p-4 text-xs text-muted-foreground">Awaiting option chain and price data...</div>
               )}
               {sideTab === "tape" && (
                 <MarketTapeTable
                   snapshots={snapshots}
-                  currentLtp={m.ltp ?? closed.at(-1)?.c ?? null}
-                  profile={profile}
+                  onClear={handleClearSnapshots}
                 />
               )}
-              {sideTab === "reversals" && ev && (
-                <ReversalRadar
-                  reversal={ev.reversal}
-                  profile={profile}
-                  ltp={m.ltp ?? closed.at(-1)?.c ?? 0}
-                  anchors={ev.anchors}
-                />
+              {sideTab === "reversals" && (
+                ev ? <ReversalRadar ev={ev} /> : <div className="p-4 text-xs text-muted-foreground">Awaiting pattern detection...</div>
               )}
               {sideTab === "profile" && (
-                <div className="flex h-full gap-4 items-center justify-around">
-                  <AuctionGauge auction={auction} ltp={m.ltp ?? closed.at(-1)?.c ?? 0} />
-                  <div className="w-1/2 max-w-sm h-full overflow-hidden">
-                    <VolumeProfileLadder
-                      rows={auction.profile}
-                      ltp={m.ltp ?? closed.at(-1)?.c ?? 0}
-                      poc={auction.poc}
-                      vah={auction.vah}
-                      val={auction.val}
-                      tickSize={profile.tickSize}
-                    />
+                auction ? (
+                  <div className="flex h-full gap-4 items-center justify-around">
+                    <AuctionGauge a={auction} price={currentPrice} />
+                    <div className="w-1/2 max-w-sm h-full overflow-hidden">
+                      <VolumeProfileLadder a={auction} price={currentPrice} />
+                    </div>
                   </div>
-                </div>
+                ) : (
+                  <div className="p-4 text-xs text-muted-foreground">Awaiting session candle volume...</div>
+                )
               )}
             </div>
           </div>
@@ -361,26 +348,37 @@ export function Dashboard() {
         {/* Right: Desk Pulse, Tier Confluence & Trade Monitor */}
         <div className="md:col-span-4 flex flex-col gap-2 overflow-y-auto h-full">
           {/* Desk Pulse natural-language guidance */}
-          {ev && (
+          {pulse && (
             <div className="rounded-lg border border-border bg-card/60 p-2.5 text-xs">
-              <div className="text-[10px] uppercase font-bold text-muted-foreground mb-1 tracking-wider">
-                Desk Pulse
+              <div className="flex items-center justify-between pb-1 border-b border-border/50 mb-1.5">
+                <span className="text-[10px] uppercase font-bold text-muted-foreground tracking-wider">
+                  Desk Pulse
+                </span>
+                <span
+                  className={cn(
+                    "px-1.5 py-0.5 rounded text-[10px] font-bold uppercase",
+                    pulse.tone === "BULL"
+                      ? "bg-emerald-500/20 text-emerald-400"
+                      : pulse.tone === "BEAR"
+                      ? "bg-rose-500/20 text-rose-400"
+                      : "bg-muted text-muted-foreground",
+                  )}
+                >
+                  {pulse.tone}
+                </span>
               </div>
-              <p className="leading-relaxed text-foreground/90 font-sans text-[12px]">
-                {deskPulse(ev, activeTrade ?? null)}
+              <p className="leading-relaxed text-foreground font-semibold text-[12px]">
+                {pulse.state}
+              </p>
+              <p className="mt-1 leading-relaxed text-muted-foreground text-[11px]">
+                {pulse.tactics}
               </p>
             </div>
           )}
 
           {/* Active Trade Monitor */}
           <div className="rounded-lg border border-border bg-card/40 p-2">
-            <TradeMonitor
-              trade={activeTrade ?? null}
-              ltp={m.ltp ?? closed.at(-1)?.c ?? 0}
-              profile={profile}
-              status={m.status}
-              error={m.error}
-            />
+            <TradeMonitor trade={activeTrade ?? null} price={currentPrice} />
           </div>
 
           {/* 3-Tier Confluence Engine Evaluation */}
