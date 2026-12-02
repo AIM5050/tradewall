@@ -243,7 +243,7 @@ export function Dashboard() {
 
       {/* Main Workspace */}
       <div className="grid flex-1 grid-cols-1 gap-3 p-3 lg:grid-cols-12">
-        {/* Left Column (9 cols on XL, 8 cols on LG): Pulse, Chart, 3-Tier Grid */}
+        {/* Left Column (8-9 cols): Pulse, Chart, 3-Tier Grid */}
         <div className="space-y-3 lg:col-span-8 xl:col-span-9">
           {/* 1. Left Top: Desk Pulse */}
           {p && (
@@ -291,7 +291,7 @@ export function Dashboard() {
           )}
         </div>
 
-        {/* Right Column (3 cols on XL, 4 cols on LG): Monitor & Sidebar Tabs */}
+        {/* Right Column (3-4 cols): Monitor & Sidebar Tabs */}
         <div className="space-y-3 lg:col-span-4 xl:col-span-3">
           {/* Active Trade Monitor */}
           <TradeMonitor trade={activeTrade ?? null} price={currentPrice} />
