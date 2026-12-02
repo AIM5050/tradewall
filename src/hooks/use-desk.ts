@@ -132,10 +132,27 @@ export type MarketState = {
   futSymbol: string;
 };
 
+export type RunnerSyncData = {
+  openTrades?: Record<string, Trade>;
+  closedTrades?: Trade[];
+  market?: Record<string, {
+    candles: Candle[];
+    chain: Strike[];
+    ltp: number | null;
+    expiry: string | null;
+    futSymbol: string;
+    updatedAt: number;
+  }>;
+};
+
 const POLL_MS = 60000;
 const SIM_MS = 1500;
 
-export function useMarket(settings: Settings, activeProfile?: InstrumentProfile) {
+export function useMarket(
+  settings: Settings,
+  activeProfile?: InstrumentProfile,
+  runnerState?: RunnerSyncData | null,
+) {
   const callCloud = useServerFn(getDeskFeed);
   const callDirect = useServerFn(dhanDirectFeed);
   const [m, setM] = useState<MarketState>({
@@ -188,19 +205,42 @@ export function useMarket(settings: Settings, activeProfile?: InstrumentProfile)
       return () => clearInterval(id);
     }
 
-    // 2. BROWSER DIRECT
+    // 2. BROWSER DIRECT or ZERO-CREDIT RUNNER SYNC
     if (settings.mode === "browser") {
       const fut = activeFut(settings, instrumentId);
-      if (!settings.clientId || !settings.token || !fut.futId) {
+      const hasLocalCreds = Boolean(settings.clientId && settings.token && fut.futId);
+
+      // If this browser does not have local Dhan credentials, use GitHub Actions state.json
+      if (!hasLocalCreds) {
+        const rMarket = runnerState?.market?.[instrumentId];
+        if (rMarket && rMarket.candles && rMarket.candles.length > 0) {
+          setM({
+            candles: rMarket.candles,
+            chain: rMarket.chain ?? [],
+            ltp: rMarket.ltp ?? rMarket.candles.at(-1)?.c ?? null,
+            expiry: rMarket.expiry ?? null,
+            status: "ok",
+            error: null,
+            lastUpdate: rMarket.updatedAt,
+            nextRefreshIn: 60000,
+            serverTrades: Object.values(runnerState?.openTrades ?? {}),
+            tokenSavedAt: null,
+            futSymbol: rMarket.futSymbol || fut.futSymbol,
+          });
+          return;
+        }
+
+        // Still waiting for state.json to load
         setM((p) => ({
           ...p,
-          status: "error",
-          error: "Browser Direct requires Client ID, Token & Futures ID — configure in Settings",
+          status: p.candles.length ? "ok" : "loading",
+          error: p.candles.length ? null : "Syncing with GitHub Actions market scanner...",
           futSymbol: fut.futSymbol,
         }));
         return;
       }
 
+      // Direct Dhan polling if this browser has local credentials configured
       const pollDirect = async () => {
         try {
           const f = await callDirect({
@@ -250,7 +290,7 @@ export function useMarket(settings: Settings, activeProfile?: InstrumentProfile)
       };
     }
 
-    // 3. CLOUD SYNC
+    // 3. CLOUD SYNC (If DB ever re-enabled)
     const poll = async () => {
       try {
         const f = await callCloud({ data: { instrument: instrumentId } });
@@ -284,7 +324,19 @@ export function useMarket(settings: Settings, activeProfile?: InstrumentProfile)
       alive = false;
       clearInterval(id);
     };
-  }, [settings.mode, settings.instrument, settings.clientId, settings.token, settings.futId, settings.niftyFutId, JSON.stringify(settings.instrumentFuts), activeProfile?.id, callCloud, callDirect]);
+  }, [
+    settings.mode,
+    settings.instrument,
+    settings.clientId,
+    settings.token,
+    settings.futId,
+    settings.niftyFutId,
+    JSON.stringify(settings.instrumentFuts),
+    activeProfile?.id,
+    runnerState?.market?.[settings.instrument],
+    callCloud,
+    callDirect,
+  ]);
 
   useEffect(() => {
     const id = setInterval(() => {
