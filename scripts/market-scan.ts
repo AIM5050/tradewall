@@ -1,18 +1,19 @@
 /**
  * Standalone 5-Minute Market Scanner for GitHub Actions
- * Runs completely without a database.
+ * Runs completely without a database (0 Lovable run credits).
  *
- * 1. Reads state from state.json (open trades, 5m snapshots, futures IDs)
+ * 1. Reads state from state.json (open trades, 5m snapshots, market data, futures IDs)
  * 2. Fetches live 5m candles + option chain from Dhan v2
  * 3. Evaluates pure TradeWall strategy engine (A+/AAA+ confluence gates)
  * 4. Records continuous 5M Option Tape snapshots (ATM ±5 strikes, GEX, POC)
- * 5. Sends Telegram alerts for:
+ * 5. Saves latest candles & chain for zero-token visitor viewing
+ * 6. Sends Telegram alerts for:
  *    - Confirmed Reversal Radar patterns (even if trade entry is standing by)
  *    - New A+/AAA+ live trade signals
  *    - Active trade trailing/partial/target/stop updates
  *    - Session EOD square-offs
- * 6. Tracks open trades (breakeven ratchet, trailing SL, T1 partial profit, T2 exit, EOD square-off)
- * 7. Saves state back to state.json
+ * 7. Tracks open trades (breakeven ratchet, trailing SL, T1 partial profit, T2 exit, EOD square-off)
+ * 8. Saves state back to state.json
  */
 
 import { readFileSync, writeFileSync, existsSync } from "node:fs";
@@ -25,6 +26,15 @@ import { DEFAULT_FLAGS } from "../src/lib/instrument-row";
 import { M5, type Candle, type Strike } from "../src/lib/sim";
 import { extractMarketSnapshot, type MarketTapeSnapshot } from "../src/lib/snapshots";
 
+export interface RunnerMarketState {
+  candles: Candle[];
+  chain: Strike[];
+  ltp: number | null;
+  expiry: string | null;
+  futSymbol: string;
+  updatedAt: number;
+}
+
 interface RunnerState {
   lastClosedT: Record<string, number>;
   lastReversalT?: Record<string, number>;
@@ -32,6 +42,7 @@ interface RunnerState {
   futScrips: Record<string, { id: string; symbol: string; expiry: string }>;
   closedTrades: Trade[];
   snapshots: Record<string, MarketTapeSnapshot[]>;
+  market?: Record<string, RunnerMarketState>;
 }
 
 const STATE_FILE = resolve(process.cwd(), "state.json");
@@ -47,6 +58,7 @@ function loadState(): RunnerState {
         futScrips: data.futScrips ?? {},
         closedTrades: data.closedTrades ?? [],
         snapshots: data.snapshots ?? {},
+        market: data.market ?? {},
       };
     } catch (e) {
       console.warn("Could not parse state.json, initializing fresh state:", e);
@@ -59,6 +71,7 @@ function loadState(): RunnerState {
     futScrips: {},
     closedTrades: [],
     snapshots: {},
+    market: {},
   };
 }
 
@@ -202,6 +215,17 @@ async function main() {
       console.log(`[${id}] LTP: ${ltp} | Last Closed: ${new Date(lastClosed.t).toLocaleTimeString()} | New Candle: ${hasNewCandle}`);
 
       const ev = evaluate(closed, chain, P, now, DEFAULT_FLAGS);
+
+      // Save market snapshot for zero-token visitor viewing on the web dashboard
+      if (!state.market) state.market = {};
+      state.market[id] = {
+        candles: candles.slice(-120),
+        chain,
+        ltp,
+        expiry: state.futScrips[id]?.expiry ?? null,
+        futSymbol: state.futScrips[id]?.symbol ?? "",
+        updatedAt: now,
+      };
 
       // 1. Record 5M Option Tape Snapshot (newest snapshot at index 0)
       if (hasNewCandle && chain.length > 0) {
