@@ -105,7 +105,7 @@ export function Dashboard() {
   // Desk Pulse
   const p = useMemo(() => {
     if (!ev || closed.length < 20) return null;
-    return deskPulse(closed, ev);
+    return deskPulse(ev);
   }, [closed, ev]);
 
   // Record 5m tape snapshot locally in browser mode
