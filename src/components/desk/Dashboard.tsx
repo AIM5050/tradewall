@@ -46,19 +46,26 @@ export function Dashboard() {
   const [sideTab, setSideTab] = useState<"walls" | "profile" | "tape" | "reversals">("walls");
   const [snapshots, setSnapshots] = useState<MarketTapeSnapshot[]>([]);
 
-  // Fetch state.json from GitHub market-state branch
+  // Fetch state.json with strict cache-busting so fresh 5m candles load automatically
   const syncWithGitHub = async () => {
     const repo = settings.githubRepo || "AIM5050/tradewall";
     setIsSyncing(true);
     try {
       const cleanRepo = repo.replace(/^https?:\/\/github\.com\//, "").replace(/\/$/, "");
-      const rawUrl = `https://raw.githubusercontent.com/${cleanRepo}/market-state/state.json?t=${Date.now()}`;
-      const headers: Record<string, string> = {};
+      const timestamp = Date.now();
+      const rawUrl = `https://raw.githubusercontent.com/${cleanRepo}/market-state/state.json?_cb=${timestamp}`;
+      const headers: Record<string, string> = {
+        "Cache-Control": "no-cache, no-store, must-revalidate",
+        "Pragma": "no-cache",
+      };
       if (settings.githubToken) {
         headers["Authorization"] = `token ${settings.githubToken}`;
       }
 
-      const res = await fetch(rawUrl, { headers });
+      const res = await fetch(rawUrl, {
+        headers,
+        cache: "no-store",
+      });
       if (!res.ok) {
         throw new Error(`GitHub sync failed: ${res.status}`);
       }
@@ -84,7 +91,7 @@ export function Dashboard() {
 
   useEffect(() => {
     syncWithGitHub();
-    const id = setInterval(syncWithGitHub, 60000);
+    const id = setInterval(syncWithGitHub, 30000); // Polls every 30s to catch new 5m candle closes automatically
     return () => clearInterval(id);
   }, [settings.githubRepo, settings.githubToken, settings.instrument]);
 
@@ -148,284 +155,327 @@ export function Dashboard() {
   return (
     <div className="flex min-h-screen flex-col bg-background text-foreground">
       {/* Top Header */}
-      <header className="sticky top-0 z-20 flex h-14 items-center justify-between border-b border-border bg-card/95 px-4 backdrop-blur">
-        <div className="flex items-center gap-3">
-          <Link to="/" className="flex items-center gap-2">
-            <span className="text-base font-extrabold tracking-wider text-primary">TRADEWALL</span>
-            <span className="rounded bg-primary/20 px-1.5 py-0.5 text-[10px] font-bold text-primary">
+      <header className="sticky top-0 z-30 border-b border-border bg-card/90 backdrop-blur">
+        <div className="flex h-14 items-center justify-between px-3 md:px-6">
+          <div className="flex items-center gap-3">
+            <span className="text-base font-black tracking-wider text-primary">TRADEWALL</span>
+            <span className="hidden rounded bg-primary/10 px-1.5 py-0.5 font-mono text-[10px] font-bold text-primary sm:inline-block">
               DESK
             </span>
-          </Link>
 
-          <span className="text-muted-foreground">·</span>
+            {/* Instrument Dropdown */}
+            <div className="relative">
+              <select
+                value={settings.instrument}
+                onChange={(e) => saveSettings({ instrument: e.target.value })}
+                className="appearance-none rounded-md border border-border bg-background py-1.5 pl-3 pr-8 font-mono text-sm font-bold text-foreground hover:bg-muted/50 focus:outline-none focus:ring-1 focus:ring-primary"
+              >
+                {Object.values(INSTRUMENTS).map((inst) => (
+                  <option key={inst.id} value={inst.id}>
+                    {inst.label}
+                  </option>
+                ))}
+              </select>
+              <ChevronDown className="pointer-events-none absolute right-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+            </div>
 
-          {/* Instrument Dropdown */}
-          <div className="relative inline-block">
-            <select
-              aria-label="Select trading instrument"
-              className="appearance-none bg-secondary/80 hover:bg-secondary text-foreground text-xs font-semibold rounded px-2.5 py-1.5 pr-7 cursor-pointer border border-border focus:outline-none focus:ring-1 focus:ring-primary"
-              value={settings.instrument}
-              onChange={(e) => {
-                const id = e.target.value as any;
-                saveSettings({ ...settings, instrument: id });
-              }}
-            >
-              {Object.values(INSTRUMENTS).map((inst) => (
-                <option key={inst.id} value={inst.id} className="bg-popover text-popover-foreground">
-                  {inst.label} ({inst.exchange})
-                </option>
-              ))}
-            </select>
-            <ChevronDown className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
+            {/* Selected Commodity LTP */}
+            {currentPrice > 0 && (
+              <div className="hidden items-center gap-1.5 rounded border border-border bg-muted/40 px-2 py-1 font-mono text-xs sm:flex">
+                <span className="text-muted-foreground">{profile.id}:</span>
+                <span className="font-bold text-foreground">
+                  ₹{currentPrice.toLocaleString("en-IN", { minimumFractionDigits: profile.tick < 1 ? 2 : 0 })}
+                </span>
+              </div>
+            )}
           </div>
 
-          {/* LTP of the Selected Commodity */}
-          {currentPrice > 0 && (
-            <div className="flex items-baseline gap-1.5 px-2.5 py-1 rounded bg-secondary/40 border border-border">
-              <span className="text-muted-foreground text-[10px] font-semibold uppercase">LTP</span>
-              <span className="text-sm font-bold text-foreground">
-                ₹{currentPrice.toLocaleString("en-IN")}
-              </span>
-              {m.futSymbol && (
-                <span className="text-[10px] text-muted-foreground hidden sm:inline">
-                  ({m.futSymbol})
-                </span>
-              )}
-            </div>
-          )}
-
-          {/* Active Trades Chip Ribbon */}
+          {/* Active Trades Bar */}
           {allRunnerOpenTrades.length > 0 && (
-            <div className="hidden lg:flex items-center gap-2 pl-2 border-l border-border">
-              <span className="text-[10px] text-muted-foreground uppercase font-bold">Active:</span>
-              {allRunnerOpenTrades.map(([instId, tr]) => (
-                <button
-                  key={instId}
-                  onClick={() => saveSettings({ ...settings, instrument: instId as any })}
-                  className={cn(
-                    "flex items-center gap-1.5 rounded px-2 py-0.5 text-[10px] font-bold transition border",
-                    tr.dir === "BUY"
-                      ? "bg-emerald-500/20 text-emerald-400 border-emerald-500/40"
-                      : "bg-rose-500/20 text-rose-400 border-rose-500/40",
-                    settings.instrument === instId && "ring-1 ring-primary",
-                  )}
-                >
-                  <span>{instId}</span>
-                  <span>{tr.dir}</span>
-                  <span className="text-muted-foreground">@{tr.entry}</span>
-                </button>
-              ))}
+            <div className="hidden items-center gap-2 lg:flex">
+              <span className="text-[10px] uppercase font-bold tracking-wider text-muted-foreground">Active:</span>
+              <div className="flex items-center gap-1.5">
+                {allRunnerOpenTrades.map(([instId, tr]) => {
+                  const isCurrent = instId === settings.instrument;
+                  const isBuy = tr.dir === "BUY";
+                  return (
+                    <button
+                      key={instId}
+                      onClick={() => saveSettings({ instrument: instId })}
+                      className={cn(
+                        "flex items-center gap-1.5 rounded-full px-2.5 py-0.5 font-mono text-[11px] font-bold transition",
+                        isCurrent
+                          ? "bg-primary text-primary-foreground shadow-sm"
+                          : isBuy
+                          ? "bg-bull/15 text-bull border border-bull/30 hover:bg-bull/25"
+                          : "bg-bear/15 text-bear border border-bear/30 hover:bg-bear/25",
+                      )}
+                    >
+                      <span className="h-1.5 w-1.5 rounded-full bg-current animate-pulse" />
+                      {instId} {tr.dir} @ {tr.entry}
+                      <span className="text-[9px] opacity-80">{tr.grade}</span>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           )}
-        </div>
 
-        <div className="flex items-center gap-2">
-          {/* GitHub Sync Status */}
-          <Button
-            size="sm"
-            variant="outline"
-            className="h-8 gap-1 text-xs"
-            onClick={syncWithGitHub}
-            disabled={isSyncing}
-            title="Pull latest scan from GitHub market-state branch"
-          >
-            <RefreshCw className={cn("h-3 w-3", isSyncing && "animate-spin text-primary")} />
-            <span className="hidden sm:inline">Sync Runner</span>
-          </Button>
+          {/* Right Action Icons */}
+          <div className="flex items-center gap-2">
+            <button
+              onClick={() => syncWithGitHub()}
+              disabled={isSyncing}
+              title="Sync with GitHub runner"
+              className="flex h-8 w-8 items-center justify-center rounded-md border border-border text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-50"
+            >
+              <RefreshCw className={cn("h-3.5 w-3.5", isSyncing && "animate-spin text-primary")} />
+            </button>
 
-          <Link to="/journal">
-            <Button size="sm" variant="outline" className="h-8 gap-1 text-xs">
-              <BookOpen className="h-3 w-3" />
+            <Link
+              to="/journal"
+              className="flex h-8 items-center gap-1.5 rounded-md border border-border px-2.5 text-xs font-semibold text-muted-foreground hover:bg-muted hover:text-foreground"
+            >
+              <BookOpen className="h-3.5 w-3.5" />
               <span className="hidden sm:inline">Journal</span>
-            </Button>
-          </Link>
+            </Link>
 
-          <Button
-            size="sm"
-            variant="outline"
-            className="h-8 gap-1.5 text-xs"
-            onClick={() => setSettingsOpen(true)}
-            aria-label="Settings"
-          >
-            <Sliders className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">Settings</span>
-          </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setSettingsOpen(true)}
+              className="h-8 gap-1.5 text-xs font-semibold"
+            >
+              <Sliders className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Settings</span>
+            </Button>
+          </div>
         </div>
       </header>
 
-      {/* Main Workspace */}
-      <div className="grid flex-1 grid-cols-1 gap-3 p-3 lg:grid-cols-12">
-        {/* Left Column: Pulse, Chart, 3-Tier Grid */}
-        <div className="space-y-3 lg:col-span-8 xl:col-span-9">
-          {/* 1. Left Top: Desk Pulse */}
-          {p && (
-            <div className="rounded-lg border border-border bg-card p-3 shadow-sm">
-              <div className="flex items-center justify-between pb-1.5 border-b border-border/50 mb-2">
-                <div className="flex items-center gap-2">
-                  <span className="text-xs font-bold text-muted-foreground uppercase">DESK PULSE</span>
-                  <span className="text-[10px] text-muted-foreground">· 5M AUCTION STATE</span>
-                </div>
-                <div className="flex items-center gap-2">
+      {/* Main Grid Workspace */}
+      <main className="flex-1 p-3 md:p-6">
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+          {/* Left Column: Desk Pulse + Chart + Tiers */}
+          <div className="space-y-4 lg:col-span-8 xl:col-span-9">
+            {/* Top-Left: Desk Pulse Natural Language Card */}
+            {p ? (
+              <div
+                className={cn(
+                  "rounded-lg border p-4 shadow-sm",
+                  p.tone === "bull"
+                    ? "border-bull/30 bg-bull/5"
+                    : p.tone === "bear"
+                    ? "border-bear/30 bg-bear/5"
+                    : "border-border bg-card/60",
+                )}
+              >
+                <div className="flex items-center justify-between pb-1.5">
+                  <div className="flex items-center gap-2">
+                    <span
+                      className={cn(
+                        "h-2 w-2 rounded-full",
+                        p.tone === "bull" ? "bg-bull" : p.tone === "bear" ? "bg-bear" : "bg-muted-foreground",
+                      )}
+                    />
+                    <h3 className="font-mono text-xs font-bold uppercase tracking-wider text-muted-foreground">
+                      Desk Pulse · {profile.label}
+                    </h3>
+                  </div>
                   <span
                     className={cn(
-                      "px-2 py-0.5 rounded text-[10px] font-bold uppercase",
-                      p.tone === "BULL"
-                        ? "bg-emerald-500/20 text-emerald-400 border border-emerald-500/40"
-                        : p.tone === "BEAR"
-                        ? "bg-rose-500/20 text-rose-400 border border-rose-500/40"
+                      "rounded px-2 py-0.5 font-mono text-xs font-bold uppercase",
+                      p.tone === "bull"
+                        ? "bg-bull/20 text-bull"
+                        : p.tone === "bear"
+                        ? "bg-bear/20 text-bear"
                         : "bg-muted text-muted-foreground",
                     )}
                   >
-                    {p.tone} · {p.state}
+                    {p.state}
                   </span>
                 </div>
+                <p className="mt-1 text-sm font-medium leading-relaxed text-foreground">{p.tactics}</p>
               </div>
-              <p className="text-xs text-foreground/90 leading-relaxed font-sans font-medium">
-                {p.tactics}
-              </p>
-            </div>
-          )}
+            ) : (
+              <div className="rounded-lg border border-border bg-card/40 p-3 text-xs text-muted-foreground">
+                Waiting for closed 5-minute candles to compute Desk Pulse...
+              </div>
+            )}
 
-          {/* Waiting for Scan Notice (if no candles yet) */}
-          {m.candles.length === 0 && (
-            <div className="rounded-lg border border-dashed border-border bg-secondary/20 p-4 text-center">
-              <p className="text-sm font-semibold text-foreground">
-                No scan data recorded yet for {profile.label}
-              </p>
-              <p className="text-xs text-muted-foreground mt-1">
-                Trigger a scan from GitHub Actions (&quot;Run workflow&quot;) or wait for the next scheduled market scan.
-              </p>
-            </div>
-          )}
+            {/* Center-Left: Main Price Chart */}
+            <div className="rounded-lg border border-border bg-card/60 p-4 shadow-sm">
+              <div className="mb-3 flex items-center justify-between">
+                <div>
+                  <h2 className="text-base font-bold">{profile.label} · 5M Structure & Volume</h2>
+                  <p className="font-mono text-xs text-muted-foreground">
+                    CVD Delta · 15M/1H Fair Value Gaps · Orderflow Anchors
+                  </p>
+                </div>
+                {m.futSymbol && (
+                  <span className="rounded border border-border bg-background px-2 py-0.5 font-mono text-xs text-muted-foreground">
+                    {m.futSymbol}
+                  </span>
+                )}
+              </div>
 
-          {/* 2. Left Middle: Price Chart */}
-          <div className="rounded-lg border border-border bg-card p-3 shadow-sm min-h-[380px]">
-            <PriceChart
-              candles={m.candles}
-              ev={ev}
-              trade={activeTrade ?? null}
-            />
-          </div>
-
-          {/* 3. Left Bottom: 3-Tier Confluence Grid */}
-          {ev && (
-            <div className="rounded-lg border border-border bg-card/60 p-3 shadow-sm">
-              <TierPanel ev={ev} />
-            </div>
-          )}
-        </div>
-
-        {/* Right Column: Monitor & Sidebar Tabs */}
-        <div className="space-y-3 lg:col-span-4 xl:col-span-3">
-          {/* Active Trade Monitor */}
-          <TradeMonitor trade={activeTrade ?? null} price={currentPrice} />
-
-          {/* Side Tab Selector */}
-          <div className="flex rounded-md border border-border bg-muted/40 p-0.5 text-xs font-bold">
-            <button
-              onClick={() => setSideTab("walls")}
-              className={cn(
-                "flex-1 rounded py-1 transition",
-                sideTab === "walls"
-                  ? "bg-background text-foreground shadow-sm"
-                  : "text-muted-foreground hover:text-foreground",
-              )}
-            >
-              Walls
-            </button>
-            <button
-              onClick={() => setSideTab("profile")}
-              className={cn(
-                "flex-1 rounded py-1 transition",
-                sideTab === "profile"
-                  ? "bg-background text-foreground shadow-sm"
-                  : "text-muted-foreground hover:text-foreground",
-              )}
-            >
-              Auction
-            </button>
-            <button
-              onClick={() => setSideTab("tape")}
-              className={cn(
-                "flex-1 rounded py-1 transition",
-                sideTab === "tape"
-                  ? "bg-background text-foreground shadow-sm"
-                  : "text-muted-foreground hover:text-foreground",
-              )}
-            >
-              5m Tape {snapshots.length > 0 && `(${snapshots.length})`}
-            </button>
-            <button
-              onClick={() => setSideTab("reversals")}
-              className={cn(
-                "flex-1 rounded py-1 transition",
-                sideTab === "reversals"
-                  ? "bg-background text-foreground shadow-sm"
-                  : "text-muted-foreground hover:text-foreground",
-              )}
-            >
-              Radar
-            </button>
-          </div>
-
-          {/* Side Panel Content */}
-          {sideTab === "walls" && ev && (
-            <Panel title="OPTION WALL MAP">
-              <WallMap ev={ev} />
-            </Panel>
-          )}
-
-          {sideTab === "profile" && (
-            <div className="space-y-3">
-              {auction ? (
-                <>
-                  <Panel title="AUCTION GAUGE">
-                    <AuctionGauge a={auction} price={currentPrice} />
-                  </Panel>
-                  <Panel title="VOLUME PROFILE LADDER">
-                    <VolumeProfileLadder a={auction} price={currentPrice} />
-                  </Panel>
-                </>
+              {m.candles.length === 0 ? (
+                <div className="flex h-[420px] flex-col items-center justify-center rounded border border-dashed border-border bg-muted/20 text-center">
+                  <p className="font-medium text-foreground">No scan data recorded yet for {profile.label}</p>
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    Data will display automatically once the background scanner evaluates this session.
+                  </p>
+                </div>
               ) : (
-                <Panel title="AUCTION PROFILE">
-                  <p className="text-xs text-muted-foreground p-3">Building session profile from closed candles...</p>
-                </Panel>
+                <PriceChart
+                  candles={m.candles}
+                  profile={profile}
+                  anchors={ev?.anchors}
+                  fvgs={ev?.fvgs}
+                  swings={ev?.ms?.swings}
+                />
               )}
             </div>
-          )}
 
-          {sideTab === "tape" && (
-            <Panel
-              title="5-MINUTE MARKET TAPE"
-              right={
-                snapshots.length > 0 ? (
-                  <button
-                    onClick={handleClearSnapshots}
-                    className="text-[10px] text-muted-foreground hover:text-destructive transition-colors"
-                  >
-                    Clear
-                  </button>
-                ) : undefined
-              }
-            >
-              <MarketTapeTable snapshots={snapshots} />
-            </Panel>
-          )}
+            {/* Bottom-Left: Spacious Tier 1 / Tier 2 / Tier 3 Breakdown */}
+            {ev && (
+              <div className="rounded-lg border border-border bg-card/60 p-3 shadow-sm">
+                <TierPanel ev={ev} />
+              </div>
+            )}
+          </div>
 
-          {sideTab === "reversals" && ev && (
-            <Panel title="REVERSAL RADAR">
-              <ReversalRadar ev={ev} />
-            </Panel>
-          )}
+          {/* Right Column: Trade Monitor & Sidebar Tabs */}
+          <div className="space-y-3 lg:col-span-4 xl:col-span-3">
+            {/* Active Trade Monitor with live 5m commentary logs */}
+            <TradeMonitor trade={activeTrade ?? null} price={currentPrice} />
+
+            {/* Side Tab Selector */}
+            <div className="flex rounded-md border border-border bg-muted/40 p-0.5 text-xs font-bold">
+              <button
+                onClick={() => setSideTab("walls")}
+                className={cn(
+                  "flex-1 rounded py-1 transition",
+                  sideTab === "walls"
+                    ? "bg-background text-foreground shadow-sm"
+                    : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                Walls & GEX
+              </button>
+              <button
+                onClick={() => setSideTab("profile")}
+                className={cn(
+                  "flex-1 rounded py-1 transition",
+                  sideTab === "profile"
+                    ? "bg-background text-foreground shadow-sm"
+                    : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                Auction
+              </button>
+              <button
+                onClick={() => setSideTab("tape")}
+                className={cn(
+                  "flex-1 rounded py-1 transition",
+                  sideTab === "tape"
+                    ? "bg-background text-foreground shadow-sm"
+                    : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                5M Tape
+              </button>
+              <button
+                onClick={() => setSideTab("reversals")}
+                className={cn(
+                  "flex-1 rounded py-1 transition",
+                  sideTab === "reversals"
+                    ? "bg-background text-foreground shadow-sm"
+                    : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                Reversal
+              </button>
+            </div>
+
+            {/* Tab 1: Delta-Weighted Walls & GEX */}
+            {sideTab === "walls" && (
+              <div className="space-y-3">
+                <WallMap walls={ev?.walls} price={currentPrice} />
+                <Panel title="Options Positioning (GEX)">
+                  <div className="space-y-1.5 font-mono text-xs">
+                    <div className="flex justify-between">
+                      <span className="text-muted-foreground">Net GEX:</span>
+                      <span className={cn("font-bold", (ev?.gex.netGex ?? 0) >= 0 ? "text-bull" : "text-bear")}>
+                        {ev ? `${ev.gex.netGex > 0 ? "+" : ""}${ev.gex.netGex.toFixed(2)}` : "—"}
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-muted-foreground">Max Pain:</span>
+                      <span className="font-bold text-foreground">{ev?.gex.maxPain ?? "—"}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-muted-foreground">Call Wall (Delta):</span>
+                      <span className="text-bear">{ev?.walls.deltaCallWall ?? ev?.walls.callWall ?? "—"}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-muted-foreground">Put Wall (Delta):</span>
+                      <span className="text-bull">{ev?.walls.deltaPutWall ?? ev?.walls.putWall ?? "—"}</span>
+                    </div>
+                  </div>
+                </Panel>
+              </div>
+            )}
+
+            {/* Tab 2: Auction Volume Profile Ladder & Gauge */}
+            {sideTab === "profile" && (
+              <div className="space-y-3">
+                <Panel title="Auction Profile Ladder">
+                  <VolumeProfileLadder
+                    vp={auction.vp}
+                    currentPrice={currentPrice}
+                    vah={auction.vah}
+                    val={auction.val}
+                    poc={auction.poc}
+                    tickSize={profile.tick}
+                  />
+                </Panel>
+                <Panel title="Session Auction Context">
+                  <AuctionGauge
+                    currentPrice={currentPrice}
+                    vah={auction.vah}
+                    val={auction.val}
+                    poc={auction.poc}
+                    rotationBias={auction.rotationBias}
+                    profileShape={auction.profileShape}
+                    valueMigration={auction.valueMigration}
+                  />
+                </Panel>
+              </div>
+            )}
+
+            {/* Tab 3: 5M Option Tape Table */}
+            {sideTab === "tape" && (
+              <Panel title="5-Minute Option Tape">
+                <MarketTapeTable
+                  snapshots={snapshots}
+                  instrument={profile.id}
+                  onClear={handleClearSnapshots}
+                />
+              </Panel>
+            )}
+
+            {/* Tab 4: Reversal Radar */}
+            {sideTab === "reversals" && (
+              <Panel title="Reversal Radar">
+                <ReversalRadar reversal={ev?.reversal} currentPrice={currentPrice} />
+              </Panel>
+            )}
+          </div>
         </div>
-      </div>
+      </main>
 
-      <SettingsDialog
-        open={settingsOpen}
-        onOpenChange={setSettingsOpen}
-        settings={settings}
-        onSave={saveSettings}
-      />
+      <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} />
     </div>
   );
 }
