@@ -82,7 +82,7 @@ export function Dashboard() {
     syncWithGitHub();
     const id = setInterval(syncWithGitHub, 30000); // Auto-polls every 30s
     return () => clearInterval(id);
-  }, [settings.githubRepo, settings.instrument]);
+  }, [settings.githubRepo]);
 
   useEffect(() => {
     const raw = runnerState?.snapshots?.[settings.instrument]?.length
@@ -156,7 +156,9 @@ export function Dashboard() {
             <div className="relative">
               <select
                 value={settings.instrument}
-                onChange={(e) => saveSettings({ instrument: e.target.value as InstrumentId })}
+                onChange={(e) =>
+                  saveSettings({ ...settings, instrument: e.target.value as InstrumentId })
+                }
                 className="appearance-none rounded-md border border-border bg-background py-1.5 pl-3 pr-8 font-mono text-sm font-bold text-foreground hover:bg-muted/50 focus:outline-none focus:ring-1 focus:ring-primary"
               >
                 {Object.values(INSTRUMENTS).map((inst) => (
@@ -173,7 +175,9 @@ export function Dashboard() {
               <div className="hidden items-center gap-1.5 rounded border border-border bg-muted/40 px-2 py-1 font-mono text-xs sm:flex">
                 <span className="text-muted-foreground">{profile.id}:</span>
                 <span className="font-bold text-foreground">
-                  ₹{currentPrice.toLocaleString("en-IN", { minimumFractionDigits: (profile.tickSize ?? 1) < 1 ? 2 : 0 })}
+                  ₹{currentPrice.toLocaleString("en-IN", {
+                    minimumFractionDigits: (profile.tickSize ?? 1) < 1 ? 2 : 0,
+                  })}
                 </span>
               </div>
             )}
@@ -182,7 +186,9 @@ export function Dashboard() {
           {/* Active Trades Bar */}
           {allRunnerOpenTrades.length > 0 && (
             <div className="hidden items-center gap-2 lg:flex">
-              <span className="text-[10px] uppercase font-bold tracking-wider text-muted-foreground">Active:</span>
+              <span className="text-[10px] uppercase font-bold tracking-wider text-muted-foreground">
+                Active:
+              </span>
               <div className="flex items-center gap-1.5">
                 {allRunnerOpenTrades.map(([instId, tr]) => {
                   const isCurrent = instId === settings.instrument;
@@ -190,7 +196,9 @@ export function Dashboard() {
                   return (
                     <button
                       key={instId}
-                      onClick={() => saveSettings({ instrument: instId as InstrumentId })}
+                      onClick={() =>
+                        saveSettings({ ...settings, instrument: instId as InstrumentId })
+                      }
                       className={cn(
                         "flex items-center gap-1.5 rounded-full px-2.5 py-0.5 font-mono text-[11px] font-bold transition",
                         isCurrent
@@ -264,7 +272,11 @@ export function Dashboard() {
                     <span
                       className={cn(
                         "h-2 w-2 rounded-full",
-                        p.tone === "BULL" ? "bg-bull" : p.tone === "BEAR" ? "bg-bear" : "bg-muted-foreground",
+                        p.tone === "BULL"
+                          ? "bg-bull"
+                          : p.tone === "BEAR"
+                          ? "bg-bear"
+                          : "bg-muted-foreground",
                       )}
                     />
                     <h3 className="font-mono text-xs font-bold uppercase tracking-wider text-muted-foreground">
@@ -284,7 +296,9 @@ export function Dashboard() {
                     {p.state}
                   </span>
                 </div>
-                <p className="mt-1 text-sm font-medium leading-relaxed text-foreground">{p.tactics}</p>
+                <p className="mt-1 text-sm font-medium leading-relaxed text-foreground">
+                  {p.tactics}
+                </p>
               </div>
             ) : (
               <div className="rounded-lg border border-border bg-card/40 p-3 text-xs text-muted-foreground">
@@ -296,7 +310,9 @@ export function Dashboard() {
             <div className="rounded-lg border border-border bg-card/60 p-4 shadow-sm">
               <div className="mb-3 flex items-center justify-between">
                 <div>
-                  <h2 className="text-base font-bold">{profile.label} · 5M Structure & Volume</h2>
+                  <h2 className="text-base font-bold">
+                    {profile.label} · 5M Structure & Volume
+                  </h2>
                   <p className="font-mono text-xs text-muted-foreground">
                     CVD Delta · 15M/1H Fair Value Gaps · Orderflow Anchors
                   </p>
@@ -310,9 +326,12 @@ export function Dashboard() {
 
               {m.candles.length === 0 ? (
                 <div className="flex h-[420px] flex-col items-center justify-center rounded border border-dashed border-border bg-muted/20 text-center">
-                  <p className="font-medium text-foreground">No scan data recorded yet for {profile.label}</p>
+                  <p className="font-medium text-foreground">
+                    No scan data recorded yet for {profile.label}
+                  </p>
                   <p className="mt-1 text-xs text-muted-foreground">
-                    Data will display automatically once the background scanner evaluates this session.
+                    Data will display automatically once the background scanner evaluates this
+                    session.
                   </p>
                 </div>
               ) : (
