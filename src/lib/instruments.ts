@@ -52,6 +52,8 @@ export type InstrumentProfile = {
   hours: string;
   /** Peak equality tolerance percentage for Double Top/Bottom and H&S patterns */
   patternTol?: number;
+  /** Minimum price tick increment */
+  tickSize?: number;
 };
 
 export const INSTRUMENTS: Record<InstrumentId, InstrumentProfile> = {
@@ -90,6 +92,7 @@ export const INSTRUMENTS: Record<InstrumentId, InstrumentProfile> = {
     simBase: 5920,
     simScale: 1,
     patternTol: 0.0010,
+    tickSize: 1,
   },
   NIFTY: {
     id: "NIFTY",
@@ -126,6 +129,7 @@ export const INSTRUMENTS: Record<InstrumentId, InstrumentProfile> = {
     simBase: 24200,
     simScale: 2,
     patternTol: 0.0008,
+    tickSize: 0.05,
   },
   BANKNIFTY: {
     id: "BANKNIFTY",
@@ -162,6 +166,7 @@ export const INSTRUMENTS: Record<InstrumentId, InstrumentProfile> = {
     simBase: 51200,
     simScale: 3,
     patternTol: 0.0008,
+    tickSize: 0.05,
   },
   GOLDM: {
     id: "GOLDM",
@@ -198,6 +203,7 @@ export const INSTRUMENTS: Record<InstrumentId, InstrumentProfile> = {
     simBase: 78500,
     simScale: 5,
     patternTol: 0.0010,
+    tickSize: 1,
   },
   SILVERM: {
     id: "SILVERM",
@@ -234,6 +240,7 @@ export const INSTRUMENTS: Record<InstrumentId, InstrumentProfile> = {
     simBase: 92000,
     simScale: 6,
     patternTol: 0.0012,
+    tickSize: 1,
   },
   NATURALGAS: {
     id: "NATURALGAS",
@@ -270,6 +277,7 @@ export const INSTRUMENTS: Record<InstrumentId, InstrumentProfile> = {
     simBase: 245,
     simScale: 0.1,
     patternTol: 0.0015,
+    tickSize: 0.1,
   },
   COPPER: {
     id: "COPPER",
@@ -306,5 +314,8 @@ export const INSTRUMENTS: Record<InstrumentId, InstrumentProfile> = {
     simBase: 840,
     simScale: 0.2,
     patternTol: 0.0012,
+    tickSize: 0.05,
   },
 };
+
+export const DEFAULT_PROFILE = INSTRUMENTS.CRUDEOIL;
