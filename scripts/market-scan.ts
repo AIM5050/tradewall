@@ -96,14 +96,14 @@ async function sendTelegram(botToken: string, chatIds: string[], html: string) {
 
 function fmtTradeAlert(tr: Trade, headline: string): string {
   const icon = tr.dir === "BUY" ? "🟢" : "🔴";
-  const pts = tr.pnlPts != null ? ` · P&L: <b>${tr.pnlPts > 0 ? "+" : ""}${tr.pnlPts.toFixed(1)} pts</b>` : "";
+  const pts = tr.points != null ? ` · P&L: <b>${tr.points > 0 ? "+" : ""}${tr.points.toFixed(1)} pts</b>` : "";
   return (
     `${icon} <b>${headline}</b>\n` +
-    `<b>${tr.instrument}</b> · <b>${tr.dir}</b> (${tr.grade} ${tr.confidence}%)\n` +
+    `<b>${tr.instrument}</b> · <b>${tr.dir}</b> (${tr.grade ?? "A+"} ${tr.confidence ?? 80}%)\n` +
     `Setup: <i>${tr.setup}</i>\n` +
     `Entry: <code>${tr.entry}</code> · SL: <code>${tr.sl}</code>\n` +
     `T1: <code>${tr.t1}</code> · T2: <code>${tr.t2}</code>${pts}\n` +
-    `Reason: ${tr.reason}`
+    `Reason: ${tr.autopsy ?? tr.evidence?.[0] ?? tr.setup}`
   );
 }
 
@@ -253,24 +253,28 @@ async function main() {
         }
       }
 
-      // 3. Manage Existing Open Trade
+      // 3. Manage Existing Open Trade (5M bar commentary & trailing stop ratchet)
       let existingTrade = state.openTrades[id];
       if (existingTrade) {
         const currentPrice = ltp ?? lastClosed.c;
-        const stepped = stepTrade(existingTrade, currentPrice, lastClosed.t);
+        const stepped = stepTrade(existingTrade, lastClosed, {
+          fvgs: ev.fvgs,
+          cvdSlope: ev.cvdSlope,
+          swings: ev.ms.swings,
+        });
 
         if (squareOffDueFor(P, now)) {
-          const closedTr = closeTrade(stepped, currentPrice, "EOD_SQUAREOFF", now);
+          const closedTr = closeTrade(stepped, currentPrice, now, "EOD_SQUAREOFF");
           delete state.openTrades[id];
           state.closedTrades.unshift(closedTr);
           await notify(fmtTradeAlert(closedTr, `SESSION SQUARE-OFF (${id})`));
         } else if (stepped.status === "CLOSED") {
           delete state.openTrades[id];
           state.closedTrades.unshift(stepped);
-          const headline = stepped.exitReason === "STOP_LOSS" ? `STOP LOSS HIT (${id})` : `TARGET HIT (${id})`;
+          const headline = stepped.autopsy?.toLowerCase().includes("sl") ? `STOP LOSS HIT (${id})` : `TARGET HIT (${id})`;
           await notify(fmtTradeAlert(stepped, headline));
         } else {
-          if (stepped.sl !== existingTrade.sl || stepped.trailingStep !== existingTrade.trailingStep) {
+          if (stepped.sl !== existingTrade.sl || stepped.t1Hit !== existingTrade.t1Hit) {
             await notify(fmtTradeAlert(stepped, `SL RATCHETED / TRAILING (${id})`));
           }
           state.openTrades[id] = stepped;
@@ -279,8 +283,7 @@ async function main() {
 
       // 4. Trigger Fresh High-Probability Trade Signal
       if (!state.openTrades[id] && hasNewCandle && ev.signal) {
-        const tradeId = `${id}-${lastClosed.t}`;
-        const newTrade = openTrade(ev.signal, tradeId);
+        const newTrade = openTrade(ev.signal, lastClosed.t);
         state.openTrades[id] = newTrade;
         await notify(fmtTradeAlert(newTrade, `NEW TRADE SIGNAL: ${newTrade.dir} (${id})`));
       }
