@@ -4,7 +4,7 @@ import { createSim, type Candle, type Strike } from "@/lib/sim";
 import { getDeskFeed } from "@/lib/desk.functions";
 import { dhanDirectFeed } from "@/lib/dhan.functions";
 import { INSTRUMENTS, type InstrumentId, type InstrumentProfile } from "@/lib/instruments";
-import { closeTrade, openTrade, type Signal, type Trade } from "@/lib/engine";
+import { evaluate, closeTrade, openTrade, type Signal, type Trade } from "@/lib/engine";
 
 export type Settings = {
   mode: "demo" | "browser" | "live";
@@ -56,15 +56,29 @@ export function useSettings() {
         setS({
           ...DEFAULT,
           ...parsed,
+          mode: parsed.mode || DEFAULT.mode,
           githubRepo: parsed.githubRepo || DEFAULT.githubRepo,
         });
       }
     } catch {}
   }, []);
-  const save = useCallback((n: Settings) => {
-    setS(n);
-    localStorage.setItem(SKEY, JSON.stringify(n));
+
+  // Safe immutable merge: never lose mode: 'browser' or githubRepo on partial updates
+  const save = useCallback((n: Partial<Settings> | Settings) => {
+    setS((prev) => {
+      const merged: Settings = {
+        ...prev,
+        ...n,
+        mode: n.mode ?? prev.mode ?? "browser",
+        githubRepo: n.githubRepo ?? prev.githubRepo ?? DEFAULT.githubRepo,
+      };
+      try {
+        localStorage.setItem(SKEY, JSON.stringify(merged));
+      } catch {}
+      return merged;
+    });
   }, []);
+
   return [s, save] as const;
 }
 
@@ -210,7 +224,7 @@ export function useMarket(
     if (settings.mode === "browser") {
       const rMarket = runnerState?.market?.[instrumentId];
 
-      // If GitHub runner has candles for THIS instrument, display them
+      // If GitHub runner has candles for THIS instrument, display them instantly
       if (rMarket && rMarket.candles && rMarket.candles.length > 0) {
         setM({
           candles: rMarket.candles,
@@ -299,8 +313,7 @@ export function useMarket(
         };
       }
 
-      // Neither GitHub state nor local direct feed available for this instrument:
-      // Reset state completely to prevent cross-instrument contamination!
+      // Neither GitHub state nor local direct feed available for this instrument
       setM({
         candles: [],
         chain: [],
@@ -386,7 +399,7 @@ export function useMarket(
     settings.niftyFutId,
     JSON.stringify(settings.instrumentFuts),
     activeProfile?.id,
-    runnerState?.market?.[settings.instrument],
+    runnerState,
     callCloud,
     callDirect,
   ]);
@@ -420,7 +433,7 @@ export function useSignals(m: MarketState, profile: InstrumentProfile) {
     setSignal(ev.signal);
 
     if (ev.signal) {
-      const t = openTrade(ev.signal, `${tradeKey}${Date.now()}`);
+      const t = openTrade(ev.signal, Date.now());
       upsert(t);
     }
   }, [m.candles, m.chain, profile, lastCheck, upsert, tradeKey]);
@@ -436,7 +449,7 @@ export function useActiveTrade(currentPrice: number | null, profile: InstrumentP
   const step = useCallback(
     (price: number) => {
       if (!active) return;
-      const updated = closeTrade(active, price, "MANUAL", Date.now());
+      const updated = closeTrade(active, price, Date.now(), "MANUAL");
       upsert(updated);
     },
     [active, upsert],
