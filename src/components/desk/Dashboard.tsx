@@ -45,7 +45,7 @@ export function Dashboard() {
   const [sideTab, setSideTab] = useState<"walls" | "profile" | "tape" | "reversals">("walls");
   const [snapshots, setSnapshots] = useState<MarketTapeSnapshot[]>([]);
 
-  // Fetch state.json with strict cache-busting so fresh 5m candles load automatically
+  // Fetch state.json using simple GET with timestamp cache-busting (avoids browser CORS preflight)
   const syncWithGitHub = async () => {
     const repo = settings.githubRepo || "AIM5050/tradewall";
     setIsSyncing(true);
@@ -53,18 +53,8 @@ export function Dashboard() {
       const cleanRepo = repo.replace(/^https?:\/\/github\.com\//, "").replace(/\/$/, "");
       const timestamp = Date.now();
       const rawUrl = `https://raw.githubusercontent.com/${cleanRepo}/market-state/state.json?_cb=${timestamp}`;
-      const headers: Record<string, string> = {
-        "Cache-Control": "no-cache, no-store, must-revalidate",
-        Pragma: "no-cache",
-      };
-      if (settings.githubToken) {
-        headers["Authorization"] = `token ${settings.githubToken}`;
-      }
 
-      const res = await fetch(rawUrl, {
-        headers,
-        cache: "no-store",
-      });
+      const res = await fetch(rawUrl);
       if (!res.ok) {
         throw new Error(`GitHub sync failed: ${res.status}`);
       }
@@ -90,9 +80,9 @@ export function Dashboard() {
 
   useEffect(() => {
     syncWithGitHub();
-    const id = setInterval(syncWithGitHub, 30000); // Polls every 30s to catch new 5m candle closes automatically
+    const id = setInterval(syncWithGitHub, 30000); // Auto-polls every 30s
     return () => clearInterval(id);
-  }, [settings.githubRepo, settings.githubToken, settings.instrument]);
+  }, [settings.githubRepo, settings.instrument]);
 
   useEffect(() => {
     const raw = runnerState?.snapshots?.[settings.instrument]?.length
