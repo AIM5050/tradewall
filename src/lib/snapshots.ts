@@ -115,3 +115,11 @@ export function saveLocalSnapshot(snap: MarketTapeSnapshot): MarketTapeSnapshot[
     return [];
   }
 }
+
+export function clearLocalSnapshots(instrument: string): void {
+  try {
+    localStorage.removeItem(`mcx-desk-snapshots-${instrument}`);
+  } catch {
+    // ignore
+  }
+}
