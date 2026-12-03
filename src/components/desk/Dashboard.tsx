@@ -6,8 +6,8 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { evaluate, deskPulse, type Trade } from "@/lib/engine";
 import { useJournal, useMarket, useSettings, type RunnerSyncData } from "@/hooks/use-desk";
-import { INSTRUMENTS, type InstrumentProfile } from "@/lib/instruments";
-import { builtinProfile } from "@/lib/instrument-row";
+import { INSTRUMENTS, type InstrumentId, type InstrumentProfile } from "@/lib/instruments";
+import { builtinProfile, DEFAULT_FLAGS } from "@/lib/instrument-row";
 import { PriceChart } from "./PriceChart";
 import { Panel, TierPanel, TradeMonitor, WallMap } from "./Widgets";
 import { AuctionGauge, VolumeProfileLadder, useSessionAuction } from "./Auction";
@@ -21,7 +21,6 @@ import {
   clearLocalSnapshots,
   type MarketTapeSnapshot,
 } from "@/lib/snapshots";
-import { DEFAULT_FLAGS } from "@/lib/instrument-row";
 
 type RunnerSyncState = RunnerSyncData & {
   snapshots?: Record<string, MarketTapeSnapshot[]>;
@@ -56,7 +55,7 @@ export function Dashboard() {
       const rawUrl = `https://raw.githubusercontent.com/${cleanRepo}/market-state/state.json?_cb=${timestamp}`;
       const headers: Record<string, string> = {
         "Cache-Control": "no-cache, no-store, must-revalidate",
-        "Pragma": "no-cache",
+        Pragma: "no-cache",
       };
       if (settings.githubToken) {
         headers["Authorization"] = `token ${settings.githubToken}`;
@@ -167,7 +166,7 @@ export function Dashboard() {
             <div className="relative">
               <select
                 value={settings.instrument}
-                onChange={(e) => saveSettings({ instrument: e.target.value })}
+                onChange={(e) => saveSettings({ instrument: e.target.value as InstrumentId })}
                 className="appearance-none rounded-md border border-border bg-background py-1.5 pl-3 pr-8 font-mono text-sm font-bold text-foreground hover:bg-muted/50 focus:outline-none focus:ring-1 focus:ring-primary"
               >
                 {Object.values(INSTRUMENTS).map((inst) => (
@@ -184,7 +183,7 @@ export function Dashboard() {
               <div className="hidden items-center gap-1.5 rounded border border-border bg-muted/40 px-2 py-1 font-mono text-xs sm:flex">
                 <span className="text-muted-foreground">{profile.id}:</span>
                 <span className="font-bold text-foreground">
-                  ₹{currentPrice.toLocaleString("en-IN", { minimumFractionDigits: profile.tick < 1 ? 2 : 0 })}
+                  ₹{currentPrice.toLocaleString("en-IN", { minimumFractionDigits: (profile.tickSize ?? 1) < 1 ? 2 : 0 })}
                 </span>
               </div>
             )}
@@ -201,7 +200,7 @@ export function Dashboard() {
                   return (
                     <button
                       key={instId}
-                      onClick={() => saveSettings({ instrument: instId })}
+                      onClick={() => saveSettings({ instrument: instId as InstrumentId })}
                       className={cn(
                         "flex items-center gap-1.5 rounded-full px-2.5 py-0.5 font-mono text-[11px] font-bold transition",
                         isCurrent
@@ -263,9 +262,9 @@ export function Dashboard() {
               <div
                 className={cn(
                   "rounded-lg border p-4 shadow-sm",
-                  p.tone === "bull"
+                  p.tone === "BULL"
                     ? "border-bull/30 bg-bull/5"
-                    : p.tone === "bear"
+                    : p.tone === "BEAR"
                     ? "border-bear/30 bg-bear/5"
                     : "border-border bg-card/60",
                 )}
@@ -275,7 +274,7 @@ export function Dashboard() {
                     <span
                       className={cn(
                         "h-2 w-2 rounded-full",
-                        p.tone === "bull" ? "bg-bull" : p.tone === "bear" ? "bg-bear" : "bg-muted-foreground",
+                        p.tone === "BULL" ? "bg-bull" : p.tone === "BEAR" ? "bg-bear" : "bg-muted-foreground",
                       )}
                     />
                     <h3 className="font-mono text-xs font-bold uppercase tracking-wider text-muted-foreground">
@@ -285,9 +284,9 @@ export function Dashboard() {
                   <span
                     className={cn(
                       "rounded px-2 py-0.5 font-mono text-xs font-bold uppercase",
-                      p.tone === "bull"
+                      p.tone === "BULL"
                         ? "bg-bull/20 text-bull"
-                        : p.tone === "bear"
+                        : p.tone === "BEAR"
                         ? "bg-bear/20 text-bear"
                         : "bg-muted text-muted-foreground",
                     )}
@@ -329,10 +328,8 @@ export function Dashboard() {
               ) : (
                 <PriceChart
                   candles={m.candles}
-                  profile={profile}
-                  anchors={ev?.anchors}
-                  fvgs={ev?.fvgs}
-                  swings={ev?.ms?.swings}
+                  ev={ev}
+                  trade={activeTrade ?? null}
                 />
               )}
             </div>
@@ -401,56 +398,33 @@ export function Dashboard() {
             {/* Tab 1: Delta-Weighted Walls & GEX */}
             {sideTab === "walls" && (
               <div className="space-y-3">
-                <WallMap walls={ev?.walls} price={currentPrice} />
-                <Panel title="Options Positioning (GEX)">
-                  <div className="space-y-1.5 font-mono text-xs">
-                    <div className="flex justify-between">
-                      <span className="text-muted-foreground">Net GEX:</span>
-                      <span className={cn("font-bold", (ev?.gex.netGex ?? 0) >= 0 ? "text-bull" : "text-bear")}>
-                        {ev ? `${ev.gex.netGex > 0 ? "+" : ""}${ev.gex.netGex.toFixed(2)}` : "—"}
-                      </span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span className="text-muted-foreground">Max Pain:</span>
-                      <span className="font-bold text-foreground">{ev?.gex.maxPain ?? "—"}</span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span className="text-muted-foreground">Call Wall (Delta):</span>
-                      <span className="text-bear">{ev?.walls.deltaCallWall ?? ev?.walls.callWall ?? "—"}</span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span className="text-muted-foreground">Put Wall (Delta):</span>
-                      <span className="text-bull">{ev?.walls.deltaPutWall ?? ev?.walls.putWall ?? "—"}</span>
-                    </div>
+                {ev ? (
+                  <WallMap ev={ev} />
+                ) : (
+                  <div className="rounded border border-dashed border-border p-4 text-center text-xs text-muted-foreground">
+                    Waiting for options chain to compute walls and GEX...
                   </div>
-                </Panel>
+                )}
               </div>
             )}
 
             {/* Tab 2: Auction Volume Profile Ladder & Gauge */}
             {sideTab === "profile" && (
               <div className="space-y-3">
-                <Panel title="Auction Profile Ladder">
-                  <VolumeProfileLadder
-                    vp={auction.vp}
-                    currentPrice={currentPrice}
-                    vah={auction.vah}
-                    val={auction.val}
-                    poc={auction.poc}
-                    tickSize={profile.tick}
-                  />
-                </Panel>
-                <Panel title="Session Auction Context">
-                  <AuctionGauge
-                    currentPrice={currentPrice}
-                    vah={auction.vah}
-                    val={auction.val}
-                    poc={auction.poc}
-                    rotationBias={auction.rotationBias}
-                    profileShape={auction.profileShape}
-                    valueMigration={auction.valueMigration}
-                  />
-                </Panel>
+                {auction ? (
+                  <>
+                    <Panel title="Auction Profile Ladder">
+                      <VolumeProfileLadder a={auction} price={currentPrice} />
+                    </Panel>
+                    <Panel title="Session Auction Context">
+                      <AuctionGauge a={auction} price={currentPrice} />
+                    </Panel>
+                  </>
+                ) : (
+                  <div className="rounded border border-dashed border-border p-4 text-center text-xs text-muted-foreground">
+                    Waiting for session candles to compute volume profile...
+                  </div>
+                )}
               </div>
             )}
 
@@ -459,7 +433,6 @@ export function Dashboard() {
               <Panel title="5-Minute Option Tape">
                 <MarketTapeTable
                   snapshots={snapshots}
-                  instrument={profile.id}
                   onClear={handleClearSnapshots}
                 />
               </Panel>
@@ -468,14 +441,25 @@ export function Dashboard() {
             {/* Tab 4: Reversal Radar */}
             {sideTab === "reversals" && (
               <Panel title="Reversal Radar">
-                <ReversalRadar reversal={ev?.reversal} currentPrice={currentPrice} />
+                {ev ? (
+                  <ReversalRadar ev={ev} />
+                ) : (
+                  <div className="p-4 text-center text-xs text-muted-foreground">
+                    Waiting for 5m closed candles to evaluate reversal radar...
+                  </div>
+                )}
               </Panel>
             )}
           </div>
         </div>
       </main>
 
-      <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} />
+      <SettingsDialog
+        open={settingsOpen}
+        onOpenChange={setSettingsOpen}
+        settings={settings}
+        onSave={saveSettings}
+      />
     </div>
   );
 }
