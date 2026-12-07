@@ -145,11 +145,25 @@ async function main() {
 
     await new Promise((r) => setTimeout(r, 200));
 
-    let futId = process.env[`DHAN_${id}_FUT_ID`];
-    if (!futId && state.futScrips[id]?.id) {
-      futId = state.futScrips[id].id;
+    // Check if previously resolved contract has expired
+    const cachedScrip = state.futScrips[id];
+    let isExpired = false;
+    if (cachedScrip?.expiry) {
+      const expTs = Date.parse(cachedScrip.expiry.replace(" ", "T") + "+05:30");
+      if (Number.isFinite(expTs) && expTs <= now) {
+        isExpired = true;
+        console.log(`[${id}] Cached contract ${cachedScrip.symbol} expired at ${cachedScrip.expiry}. Invalidating for auto-rollover...`);
+        delete state.futScrips[id];
+        delete state.lastClosedT[id];
+      }
     }
 
+    let futId = process.env[`DHAN_${id}_FUT_ID`];
+    if (!futId && cachedScrip?.id && !isExpired) {
+      futId = cachedScrip.id;
+    }
+
+    // Autonomous rollover & scrip lookup from Dhan daily scrip master
     if (!futId) {
       console.log(`[${id}] Resolving near-month futures ID from Dhan scrip master...`);
       try {
@@ -162,7 +176,7 @@ async function main() {
 
         futId = scripInfo.securityId;
         state.futScrips[id] = { id: scripInfo.securityId, symbol: scripInfo.symbol, expiry: scripInfo.expiry };
-        console.log(`[${id}] Auto-resolved futures ID: ${futId} (${scripInfo.symbol})`);
+        console.log(`[${id}] Auto-resolved futures ID: ${futId} (${scripInfo.symbol}, expiry: ${scripInfo.expiry})`);
       } catch (errScrip) {
         console.error(`[${id}] Failed to auto-lookup futures scrip:`, errScrip);
         continue;
