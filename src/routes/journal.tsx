@@ -54,13 +54,13 @@ function Journal() {
     setLoading(true);
     try {
       const repo = settings.githubRepo || "AIM5050/tradewall";
-      const rawUrl = `https://raw.githubusercontent.com/${repo}/market-state/state.json?_cb=${Date.now()}`;
-      const res = await fetch(rawUrl);
+      
+      // 1. First attempt to load full permanent history from journal.json
+      const journalUrl = `https://raw.githubusercontent.com/${repo}/market-state/journal.json?_cb=${Date.now()}`;
+      const res = await fetch(journalUrl);
 
       if (res.ok) {
-        const data = await res.json();
-        const rawClosed = (data?.closedTrades ?? []) as Trade[];
-
+        const rawClosed = (await res.json()) as Trade[];
         if (Array.isArray(rawClosed) && rawClosed.length > 0) {
           const sanitized: Trade[] = rawClosed.map((t) => ({
             ...t,
@@ -72,11 +72,28 @@ function Journal() {
         }
       }
 
-      // Fallback to server function if GitHub raw state is unavailable
+      // 2. Fallback to state.json if journal.json is not yet created
+      const stateUrl = `https://raw.githubusercontent.com/${repo}/market-state/state.json?_cb=${Date.now()}`;
+      const resState = await fetch(stateUrl);
+      if (resState.ok) {
+        const stateData = await resState.json();
+        const rawClosed = (stateData?.closedTrades ?? []) as Trade[];
+        if (Array.isArray(rawClosed) && rawClosed.length > 0) {
+          const sanitized: Trade[] = rawClosed.map((t) => ({
+            ...t,
+            openedAt: sanitizeTimestamp(t.openedAt),
+            closedAt: t.closedAt ? sanitizeTimestamp(t.closedAt) : undefined,
+          }));
+          setServerTrades(sanitized);
+          return;
+        }
+      }
+
+      // 3. Fallback to server function if GitHub raw files are unavailable
       const fallback = await fetchServerTrades();
       setServerTrades(fallback ?? []);
     } catch (e) {
-      console.warn("Could not load from GitHub runner state, falling back:", e);
+      console.warn("Could not load from runner state, falling back:", e);
       try {
         const fallback = await fetchServerTrades();
         setServerTrades(fallback ?? []);
@@ -94,7 +111,6 @@ function Journal() {
 
   const rawTrades = source === "live" ? serverTrades : demoTrades;
 
-  // Extract distinct instruments available in the trade log
   const availableInstruments = useMemo(() => {
     const set = new Set<string>();
     for (const t of rawTrades) {
@@ -103,7 +119,6 @@ function Journal() {
     return Array.from(set).sort();
   }, [rawTrades]);
 
-  // Apply instrument filter if selected
   const trades = useMemo(() => {
     if (selectedInst === "ALL") return rawTrades;
     return rawTrades.filter((t) => t.instrument === selectedInst);
