@@ -1,11 +1,11 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useMemo } from "react";
 import { createFileRoute, ClientOnly, Link } from "@tanstack/react-router";
 import { useServerFn } from "@tanstack/react-start";
-import { ArrowLeft, RefreshCw } from "lucide-react";
+import { ArrowLeft, RefreshCw, Filter } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { journalStats, type Trade } from "@/lib/engine";
-import { useJournal } from "@/hooks/use-desk";
+import { useJournal, useSettings } from "@/hooks/use-desk";
 import { Panel, Stat } from "@/components/desk/Widgets";
 import { getDeskTrades } from "@/lib/desk.functions";
 
@@ -27,34 +27,93 @@ export const Route = createFileRoute("/journal")({
   ),
 });
 
+function sanitizeTimestamp(val: unknown): number {
+  if (typeof val === "number" && Number.isFinite(val)) return val;
+  if (typeof val === "string") {
+    const matched = val.match(/\d{12,14}/);
+    if (matched && matched[0]) {
+      const num = Number(matched[0]);
+      if (Number.isFinite(num)) return num;
+    }
+    const parsed = Date.parse(val);
+    if (!Number.isNaN(parsed)) return parsed;
+  }
+  return Date.now();
+}
+
 function Journal() {
   const fetchServerTrades = useServerFn(getDeskTrades);
+  const [settings] = useSettings();
   const { trades: demoTrades, clear: clearDemo } = useJournal();
   const [source, setSource] = useState<"live" | "demo">("live");
   const [serverTrades, setServerTrades] = useState<Trade[]>([]);
+  const [selectedInst, setSelectedInst] = useState<string>("ALL");
   const [loading, setLoading] = useState(false);
 
   const loadServer = async () => {
     setLoading(true);
     try {
-      const res = await fetchServerTrades();
-      setServerTrades(res ?? []);
+      const repo = settings.githubRepo || "AIM5050/tradewall";
+      const rawUrl = `https://raw.githubusercontent.com/${repo}/market-state/state.json?_cb=${Date.now()}`;
+      const res = await fetch(rawUrl);
+
+      if (res.ok) {
+        const data = await res.json();
+        const rawClosed = (data?.closedTrades ?? []) as Trade[];
+
+        if (Array.isArray(rawClosed) && rawClosed.length > 0) {
+          const sanitized: Trade[] = rawClosed.map((t) => ({
+            ...t,
+            openedAt: sanitizeTimestamp(t.openedAt),
+            closedAt: t.closedAt ? sanitizeTimestamp(t.closedAt) : undefined,
+          }));
+          setServerTrades(sanitized);
+          return;
+        }
+      }
+
+      // Fallback to server function if GitHub raw state is unavailable
+      const fallback = await fetchServerTrades();
+      setServerTrades(fallback ?? []);
     } catch (e) {
-      console.error("Failed to load server trades", e);
+      console.warn("Could not load from GitHub runner state, falling back:", e);
+      try {
+        const fallback = await fetchServerTrades();
+        setServerTrades(fallback ?? []);
+      } catch {}
     } finally {
       setLoading(false);
     }
   };
 
   useEffect(() => {
-    if (source === "live") loadServer();
-  }, [source]);
+    if (source === "live") {
+      loadServer();
+    }
+  }, [source, settings.githubRepo]);
 
-  const trades = source === "live" ? serverTrades : demoTrades;
+  const rawTrades = source === "live" ? serverTrades : demoTrades;
+
+  // Extract distinct instruments available in the trade log
+  const availableInstruments = useMemo(() => {
+    const set = new Set<string>();
+    for (const t of rawTrades) {
+      if (t.instrument) set.add(t.instrument);
+    }
+    return Array.from(set).sort();
+  }, [rawTrades]);
+
+  // Apply instrument filter if selected
+  const trades = useMemo(() => {
+    if (selectedInst === "ALL") return rawTrades;
+    return rawTrades.filter((t) => t.instrument === selectedInst);
+  }, [rawTrades, selectedInst]);
+
   const s = journalStats(trades);
   const open = trades.filter((t) => t.status === "OPEN");
   const eq = [{ v: 0 }, ...s.equity];
-  const lo = Math.min(...eq.map((e) => e.v)), hi = Math.max(...eq.map((e) => e.v));
+  const lo = Math.min(...eq.map((e) => e.v));
+  const hi = Math.max(...eq.map((e) => e.v));
   const W = 1000, H = 200;
   const pts = eq.map((e, i) => `${(i / Math.max(1, eq.length - 1)) * W},${H - 10 - ((e.v - lo) / Math.max(1, hi - lo)) * (H - 20)}`).join(" ");
   const zeroY = H - 10 - ((0 - lo) / Math.max(1, hi - lo)) * (H - 20);
@@ -72,17 +131,50 @@ function Journal() {
         <div className="flex rounded border border-border p-0.5 font-mono text-xs">
           <button
             onClick={() => setSource("live")}
-            className={cn("rounded px-2.5 py-1 transition-colors", source === "live" ? "bg-primary text-primary-foreground font-bold" : "text-muted-foreground hover:text-foreground")}
+            className={cn(
+              "rounded px-2.5 py-1 transition-colors",
+              source === "live"
+                ? "bg-primary text-primary-foreground font-bold"
+                : "text-muted-foreground hover:text-foreground"
+            )}
           >
             Live Server Sync
           </button>
           <button
             onClick={() => setSource("demo")}
-            className={cn("rounded px-2.5 py-1 transition-colors", source === "demo" ? "bg-primary text-primary-foreground font-bold" : "text-muted-foreground hover:text-foreground")}
+            className={cn(
+              "rounded px-2.5 py-1 transition-colors",
+              source === "demo"
+                ? "bg-primary text-primary-foreground font-bold"
+                : "text-muted-foreground hover:text-foreground"
+            )}
           >
             Demo Simulator
           </button>
         </div>
+
+        {availableInstruments.length > 0 && (
+          <div className="flex items-center gap-1.5 rounded border border-border px-2 py-1 font-mono text-xs">
+            <Filter className="h-3 w-3 text-muted-foreground" />
+            <select
+              value={selectedInst}
+              onChange={(e) => setSelectedInst(e.target.value)}
+              className="bg-transparent font-bold text-foreground outline-none cursor-pointer"
+            >
+              <option value="ALL" className="bg-background text-foreground">
+                All Instruments ({rawTrades.length})
+              </option>
+              {availableInstruments.map((inst) => {
+                const count = rawTrades.filter((t) => t.instrument === inst).length;
+                return (
+                  <option key={inst} value={inst} className="bg-background text-foreground">
+                    {inst} ({count})
+                  </option>
+                );
+              })}
+            </select>
+          </div>
+        )}
 
         <div className="ml-auto flex items-center gap-2">
           {source === "live" ? (
@@ -120,43 +212,52 @@ function Journal() {
           <table className="w-full font-mono text-xs">
             <thead className="text-left text-muted-foreground">
               <tr>
-                {["Opened", "Grade", "Conf", "Setup", "Dir", "Entry", "SL", "T1", "T2", "Exit", "Pts", "R", "Hold", "Result", "Autopsy"].map((h) => (
-                  <th key={h} className="px-2 py-1 font-normal">{h}</th>
+                {["Instrument", "Opened", "Grade", "Conf", "Setup", "Dir", "Entry", "SL", "T1", "T2", "Exit", "Pts", "R", "Hold", "Result", "Autopsy"].map((h) => (
+                  <th key={h} className="px-2 py-1 font-normal whitespace-nowrap">{h}</th>
                 ))}
               </tr>
             </thead>
             <tbody>
-              {[...s.closed].reverse().map((t) => (
-                <tr key={t.id} className="border-t border-border align-top">
-                  <td className="px-2 py-1.5 whitespace-nowrap">
-                    {new Date(t.openedAt).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}
-                    {t.demo && <span className="ml-1 text-warn">demo</span>}
-                  </td>
-                  <td className="px-2 py-1.5">
-                    <span className={cn("rounded px-1 py-0.5 text-[10px] font-bold", t.grade?.startsWith("AAA") ? "bg-bull/20 text-bull" : "bg-primary/20 text-primary")}>
-                      {t.grade ?? "A+"}
-                    </span>
-                  </td>
-                  <td className="px-2 py-1.5 text-muted-foreground">{t.confidence ?? 65}%</td>
-                  <td className="px-2 py-1.5">{t.setup}</td>
-                  <td className={cn("px-2 py-1.5 font-bold", t.dir === "BUY" ? "text-bull" : "text-bear")}>{t.dir}</td>
-                  <td className="px-2 py-1.5">{t.entry}</td>
-                  <td className="px-2 py-1.5">{t.initialSl}</td>
-                  <td className="px-2 py-1.5">{t.t1}</td>
-                  <td className="px-2 py-1.5">{t.t2}</td>
-                  <td className="px-2 py-1.5">{t.exit}</td>
-                  <td className={cn("px-2 py-1.5 font-bold", (t.points ?? 0) >= 0 ? "text-bull" : "text-bear")}>
-                    {(t.points ?? 0) >= 0 ? "+" : ""}{t.points}
-                  </td>
-                  <td className="px-2 py-1.5">{t.rr}</td>
-                  <td className="px-2 py-1.5">{Math.round(((t.closedAt ?? 0) - t.openedAt) / 60000)}m</td>
-                  <td className={cn("px-2 py-1.5 font-bold", t.outcome === "WIN" ? "text-bull" : t.outcome === "LOSS" ? "text-bear" : "text-warn")}>{t.outcome}</td>
-                  <td className="max-w-md px-2 py-1.5 font-sans text-muted-foreground">{t.autopsy}</td>
-                </tr>
-              ))}
+              {[...s.closed].reverse().map((t) => {
+                const opMs = sanitizeTimestamp(t.openedAt);
+                const clMs = t.closedAt ? sanitizeTimestamp(t.closedAt) : opMs;
+                const holdMin = Math.max(0, Math.round((clMs - opMs) / 60000));
+
+                return (
+                  <tr key={t.id} className="border-t border-border align-top">
+                    <td className="px-2 py-1.5 font-bold whitespace-nowrap">{t.instrument ?? "CRUDEOIL"}</td>
+                    <td className="px-2 py-1.5 whitespace-nowrap">
+                      {new Date(opMs).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}
+                      {t.demo && <span className="ml-1 text-warn">demo</span>}
+                    </td>
+                    <td className="px-2 py-1.5 whitespace-nowrap">
+                      <span className={cn("rounded px-1 py-0.5 text-[10px] font-bold", t.grade?.startsWith("AAA") ? "bg-bull/20 text-bull" : "bg-primary/20 text-primary")}>
+                        {t.grade ?? "A+"}
+                      </span>
+                    </td>
+                    <td className="px-2 py-1.5 text-muted-foreground whitespace-nowrap">{t.confidence ?? 65}%</td>
+                    <td className="px-2 py-1.5">{t.setup}</td>
+                    <td className={cn("px-2 py-1.5 font-bold whitespace-nowrap", t.dir === "BUY" ? "text-bull" : "text-bear")}>{t.dir}</td>
+                    <td className="px-2 py-1.5 whitespace-nowrap">{t.entry}</td>
+                    <td className="px-2 py-1.5 whitespace-nowrap">{t.initialSl}</td>
+                    <td className="px-2 py-1.5 whitespace-nowrap">{t.t1}</td>
+                    <td className="px-2 py-1.5 whitespace-nowrap">{t.t2}</td>
+                    <td className="px-2 py-1.5 whitespace-nowrap">{t.exit}</td>
+                    <td className={cn("px-2 py-1.5 font-bold whitespace-nowrap", (t.points ?? 0) >= 0 ? "text-bull" : "text-bear")}>
+                      {(t.points ?? 0) >= 0 ? "+" : ""}{t.points}
+                    </td>
+                    <td className="px-2 py-1.5 whitespace-nowrap">{t.rr}</td>
+                    <td className="px-2 py-1.5 whitespace-nowrap">{holdMin}m</td>
+                    <td className={cn("px-2 py-1.5 font-bold whitespace-nowrap", t.outcome === "WIN" ? "text-bull" : t.outcome === "LOSS" ? "text-bear" : "text-warn")}>
+                      {t.outcome}
+                    </td>
+                    <td className="max-w-md px-2 py-1.5 font-sans text-muted-foreground">{t.autopsy}</td>
+                  </tr>
+                );
+              })}
               {s.closed.length === 0 && (
                 <tr>
-                  <td colSpan={15} className="py-6 text-center text-muted-foreground">
+                  <td colSpan={16} className="py-6 text-center text-muted-foreground">
                     {source === "live" ? "No server-tracked trades closed yet." : "No demo trades recorded."}
                   </td>
                 </tr>
