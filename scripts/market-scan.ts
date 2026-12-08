@@ -238,23 +238,24 @@ async function main() {
         }
       }
 
-      // 2. Fetch Candles & Option Chain
+           // 2. Fetch Candles & Option Chain
       const [candleRes, chainRes] = (await Promise.all([
         dhanRequest({
           clientId,
           token,
           action: "intraday",
-          payload: { securityId: futId, segment: P.dhanSegment, days: 5 },
+          payload: { securityId: futId, segment: P.futSegment, days: 5 },
           profile: P,
         }),
         dhanRequest({
           clientId,
           token,
-          action: "option-chain",
-          payload: { underlyingScrip: futId, underlyingSeg: P.dhanSegment },
+          action: "optionchain",
+          payload: { securityId: futId },
           profile: P,
         }),
       ])) as [{ candles?: Candle[] }, { strikes?: Strike[]; spot?: number }];
+
 
       const candles = candleRes.candles ?? [];
       const chain = chainRes.strikes ?? [];
