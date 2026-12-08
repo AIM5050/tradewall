@@ -258,7 +258,7 @@ async function main() {
 
 
       const candles = candleRes.candles ?? [];
-      const chain = chainRes.strikes ?? [];
+      const chain = chainRes.chain ?? [];
       const ltp = chainRes.spot ?? (candles.length > 0 ? candles[candles.length - 1]?.c ?? null : null);
 
       if (!candles || candles.length < 2) {
