@@ -19,10 +19,11 @@ jobs:
           token: ${{ secrets.GITHUB_TOKEN }}
           fetch-depth: 0
 
-      - name: Fetch persistent state
+      - name: Fetch persistent state & journal
         run: |
           git fetch origin market-state:market-state 2>/dev/null || true
-          git checkout market-state -- state.json 2>/dev/null || echo "{}" > state.json
+          git checkout market-state -- state.json journal.json 2>/dev/null || true
+          [ ! -f state.json ] && echo "{}" > state.json || true
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
@@ -48,24 +49,28 @@ jobs:
             echo "Outside trading window ($HOUR:$MIN UTC). Skipping scan."
           fi
 
-      - name: Persist state to market-state branch
+      - name: Persist state & journal to market-state branch
         run: |
           if [ ! -f state.json ]; then
             echo "state.json not found, skipping branch persist."
             exit 0
           fi
 
-          # Safe copy so git rm does not delete state.json
+          # Safe copy so orphan branch reset does not delete files
           cp state.json /tmp/state.json
+          [ -f journal.json ] && cp journal.json /tmp/journal.json
 
           git config --global user.name "TradeWall Scanner"
           git config --global user.email "scanner@tradewall.local"
 
           git checkout --orphan temp-state
           git rm -rf . > /dev/null 2>&1 || true
+
           cp /tmp/state.json state.json
+          [ -f /tmp/journal.json ] && cp /tmp/journal.json journal.json
 
           git add state.json
-          git commit -m "chore: update scanner state [skip ci]" || echo "No state changes to commit"
+          [ -f journal.json ] && git add journal.json
+          git commit -m "chore: update scanner state and journal [skip ci]" || echo "No state changes to commit"
           git branch -M market-state
           git push -f origin market-state
