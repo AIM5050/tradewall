@@ -17,7 +17,70 @@ const FILL: Record<string, string> = {
   "stroke-emerald-400": "fill-emerald-400",
 };
 
-const W = 1000, PH = 330, CH = 90, PAD = 64;
+interface LevelItem {
+  id: string;
+  price: number;
+  label: string;
+  cls: string;
+  dash?: string;
+  priority: number;
+}
+
+interface LevelGroup {
+  id: string;
+  price: number;
+  items: LevelItem[];
+  targetY: number;
+  adjustedY: number;
+  primaryCls: string;
+  dash?: string;
+}
+
+/**
+ * Vertical relaxation algorithm:
+ * Ensures all label badges maintain a minimum vertical gap without overlapping.
+ */
+function relaxLabels(groups: LevelGroup[], minY: number, maxY: number, minGap = 16): LevelGroup[] {
+  if (groups.length === 0) return groups;
+  const sorted = [...groups].sort((a, b) => a.targetY - b.targetY);
+
+  // Forward pass: nudge downward if colliding
+  for (let i = 1; i < sorted.length; i++) {
+    const prev = sorted[i - 1]!;
+    const curr = sorted[i]!;
+    if (curr.adjustedY < prev.adjustedY + minGap) {
+      curr.adjustedY = prev.adjustedY + minGap;
+    }
+  }
+
+  // Backward pass: clamp to bottom boundary and nudge upward if needed
+  if (sorted[sorted.length - 1]!.adjustedY > maxY) {
+    sorted[sorted.length - 1]!.adjustedY = maxY;
+    for (let i = sorted.length - 2; i >= 0; i--) {
+      const next = sorted[i + 1]!;
+      const curr = sorted[i]!;
+      if (curr.adjustedY > next.adjustedY - minGap) {
+        curr.adjustedY = next.adjustedY - minGap;
+      }
+    }
+  }
+
+  // Clamp to top boundary
+  if (sorted[0]!.adjustedY < minY) {
+    sorted[0]!.adjustedY = minY;
+    for (let i = 1; i < sorted.length; i++) {
+      const prev = sorted[i - 1]!;
+      const curr = sorted[i]!;
+      if (curr.adjustedY < prev.adjustedY + minGap) {
+        curr.adjustedY = prev.adjustedY + minGap;
+      }
+    }
+  }
+
+  return sorted;
+}
+
+const W = 1000, PH = 330, CH = 90, PAD = 125;
 
 export function PriceChart({
   candles,
@@ -73,28 +136,72 @@ export function PriceChart({
   const t0 = view[0]!.t;
   const xt = (t: number) => Math.max(0, ((t - t0) / 300000) * bw);
 
-  const line = (p: number, cls: string, label: string, dash?: string) =>
-    p >= lo && p <= hi ? (
-      <g key={label + p}>
-        <line
-          x1={0}
-          x2={W - PAD}
-          y1={y(p)}
-          y2={y(p)}
-          className={cls}
-          strokeWidth={1.2}
-          strokeDasharray={dash}
-        />
-        <text
-          x={W - PAD + 4}
-          y={y(p) + 4}
-          className={cn(FILL[cls] ?? "fill-foreground", "font-mono font-bold")}
-          style={{ fontSize: 9 }}
-        >
-          {label} {p}
-        </text>
-      </g>
-    ) : null;
+  // Collect all indicator and session price levels
+  const rawLevels: LevelItem[] = [
+    { id: "cw", price: ev.analysis.callWall, label: "CW", cls: "stroke-bear", priority: 10 },
+    { id: "pw", price: ev.analysis.putWall, label: "PW", cls: "stroke-bull", priority: 10 },
+    { id: "mp", price: ev.analysis.maxPain, label: "MP", cls: "stroke-warn", dash: "4 4", priority: 8 },
+  ];
+
+  if (trade) {
+    rawLevels.push(
+      { id: "en", price: trade.entry, label: "EN", cls: "stroke-primary", dash: "2 2", priority: 20 },
+      { id: "sl", price: trade.sl, label: "SL", cls: "stroke-bear", dash: "6 3", priority: 20 },
+      { id: "t1", price: trade.t1, label: "T1", cls: "stroke-bull", dash: "6 3", priority: 20 },
+      { id: "t2", price: trade.t2, label: "T2", cls: "stroke-bull", dash: "2 4", priority: 20 }
+    );
+  }
+
+  if (showSessions && ev.sessions) {
+    if (ev.sessions.asian.high != null) {
+      rawLevels.push({ id: "asian-h", price: ev.sessions.asian.high, label: "ASIAN H", cls: "stroke-purple-400", dash: "3 3", priority: 6 });
+    }
+    if (ev.sessions.asian.low != null) {
+      rawLevels.push({ id: "asian-l", price: ev.sessions.asian.low, label: "ASIAN L", cls: "stroke-cyan-400", dash: "3 3", priority: 6 });
+    }
+    if (ev.sessions.london.high != null) {
+      rawLevels.push({ id: "ldn-h", price: ev.sessions.london.high, label: "LDN H", cls: "stroke-indigo-400", dash: "3 3", priority: 6 });
+    }
+    if (ev.sessions.london.low != null) {
+      rawLevels.push({ id: "ldn-l", price: ev.sessions.london.low, label: "LDN L", cls: "stroke-amber-400", dash: "3 3", priority: 6 });
+    }
+    for (const h of ev.sessions.chartLevels?.nearestHighs ?? []) {
+      rawLevels.push({ id: "h-" + h.label + h.price, price: h.price, label: h.label, cls: "stroke-rose-400", dash: "4 2", priority: 5 });
+    }
+    for (const l of ev.sessions.chartLevels?.nearestLows ?? []) {
+      rawLevels.push({ id: "l-" + l.label + l.price, price: l.price, label: l.label, cls: "stroke-emerald-400", dash: "4 2", priority: 5 });
+    }
+  }
+
+  // Filter levels strictly inside the visible chart range
+  const visible = rawLevels.filter((lvl) => lvl.price >= lo && lvl.price <= hi);
+
+  // Group levels that coincide at the exact same price (within 0.5 points)
+  const initialGroups: LevelGroup[] = [];
+  for (const lvl of visible) {
+    const existing = initialGroups.find((g) => Math.abs(g.price - lvl.price) < 0.5);
+    if (existing) {
+      existing.items.push(lvl);
+      if (lvl.priority > (existing.items[0]?.priority ?? 0)) {
+        existing.primaryCls = lvl.cls;
+        existing.dash = lvl.dash;
+      }
+    } else {
+      const targetY = y(lvl.price);
+      initialGroups.push({
+        id: lvl.id,
+        price: lvl.price,
+        items: [lvl],
+        targetY,
+        adjustedY: targetY,
+        primaryCls: lvl.cls,
+        dash: lvl.dash,
+      });
+    }
+  }
+
+  // Relax vertical positions to eliminate overlapping labels
+  const levelGroups = relaxLabels(initialGroups, 16, PH - 14, 16);
 
   const ticks = Array.from({ length: 6 }, (_, i) => lo + ((hi - lo) * i) / 5);
 
@@ -168,39 +275,91 @@ export function PriceChart({
           />
         ))}
 
-        {/* Walls & Targets */}
-        {line(ev.analysis.callWall, "stroke-bear", "CW")}
-        {line(ev.analysis.putWall, "stroke-bull", "PW")}
-        {line(ev.analysis.maxPain, "stroke-warn", "MP", "4 4")}
-        {trade && line(trade.entry, "stroke-primary", "EN", "2 2")}
-        {trade && line(trade.sl, "stroke-bear", "SL", "6 3")}
-        {trade && line(trade.t1, "stroke-bull", "T1", "6 3")}
-        {trade && line(trade.t2, "stroke-bull", "T2", "2 4")}
+        {/* Separator between chart area and label rail */}
+        <line
+          x1={W - PAD}
+          x2={W - PAD}
+          y1={0}
+          y2={PH}
+          className="stroke-border/60"
+          strokeWidth={0.8}
+        />
 
-        {/* Proximity Clamped Session Lines (Virgin Historical Magnet Levels) */}
-        {showSessions && ev.sessions && (
-          <>
-            {/* Today's Asian & London */}
-            {ev.sessions.asian.high != null &&
-              line(ev.sessions.asian.high, "stroke-purple-400", "ASIAN H", "3 3")}
-            {ev.sessions.asian.low != null &&
-              line(ev.sessions.asian.low, "stroke-cyan-400", "ASIAN L", "3 3")}
-            {ev.sessions.london.high != null &&
-              line(ev.sessions.london.high, "stroke-indigo-400", "LDN H", "3 3")}
-            {ev.sessions.london.low != null &&
-              line(ev.sessions.london.low, "stroke-amber-400", "LDN L", "3 3")}
+        {/* Uncluttered Price Level Lines, Leader Elbows, and Badges */}
+        {levelGroups.map((group) => {
+          const textContent =
+            group.items.map((it) => it.label).join(" · ") + " " + Math.round(group.price);
+          const badgeWidth = Math.min(PAD - 12, Math.max(52, textContent.length * 5.8 + 10));
+          const badgeX = W - PAD + 8;
+          const isShifted = Math.abs(group.adjustedY - group.targetY) > 2;
 
-            {/* Nearest Unmitigated Historical Highs (max 2 above price) */}
-            {ev.sessions.chartLevels?.nearestHighs.map((h) =>
-              line(h.price, "stroke-rose-400", h.label, "4 2")
-            )}
+          return (
+            <g key={group.id + group.price}>
+              {/* Horizontal price level line across candles */}
+              <line
+                x1={0}
+                x2={W - PAD}
+                y1={group.targetY}
+                y2={group.targetY}
+                className={group.primaryCls}
+                strokeWidth={1.2}
+                strokeDasharray={group.dash}
+              />
 
-            {/* Nearest Unmitigated Historical Lows (max 2 below price) */}
-            {ev.sessions.chartLevels?.nearestLows.map((l) =>
-              line(l.price, "stroke-emerald-400", l.label, "4 2")
-            )}
-          </>
-        )}
+              {/* Leader connector if label was adjusted to prevent collision */}
+              {isShifted ? (
+                <path
+                  d={`M ${W - PAD} ${group.targetY} L ${W - PAD + 5} ${group.adjustedY} L ${badgeX} ${group.adjustedY}`}
+                  fill="none"
+                  className={cn(group.primaryCls, "opacity-50")}
+                  strokeWidth={0.9}
+                  strokeDasharray="2 2"
+                />
+              ) : (
+                <line
+                  x1={W - PAD}
+                  x2={badgeX}
+                  y1={group.targetY}
+                  y2={group.targetY}
+                  className={cn(group.primaryCls, "opacity-40")}
+                  strokeWidth={0.9}
+                />
+              )}
+
+              {/* Label Pill Badge */}
+              <rect
+                x={badgeX}
+                y={group.adjustedY - 7}
+                width={badgeWidth}
+                height={14}
+                rx={3}
+                className="fill-background/95 stroke-border"
+                strokeWidth={0.8}
+              />
+
+              {/* Grouped / Multi-colored Level Label */}
+              <text
+                x={badgeX + 5}
+                y={group.adjustedY + 3.5}
+                className="font-mono font-bold select-none"
+                style={{ fontSize: 9 }}
+              >
+                {group.items.map((it, idx) => (
+                  <tspan
+                    key={it.id}
+                    className={cn(FILL[it.cls] ?? "fill-foreground")}
+                  >
+                    {idx > 0 && <tspan className="fill-muted-foreground/60 font-normal"> · </tspan>}
+                    {it.label}
+                  </tspan>
+                ))}
+                <tspan className="fill-muted-foreground font-normal">
+                  {" "}{Math.round(group.price)}
+                </tspan>
+              </text>
+            </g>
+          );
+        })}
 
         {/* Candlesticks */}
         {view.map((c, i) => {
@@ -227,6 +386,7 @@ export function PriceChart({
           );
         })}
 
+        {/* Market Structure Swings */}
         {ev.ms.swings
           .filter((s) => s.i >= offset)
           .map((s) => (
@@ -242,6 +402,7 @@ export function PriceChart({
             </text>
           ))}
 
+        {/* Market Structure Events (CHoCH / BOS) */}
         {ev.ms.events
           .filter((e) => e.i >= offset)
           .map((e) => (
@@ -266,14 +427,15 @@ export function PriceChart({
             </g>
           ))}
 
+        {/* Subtle grid price ticks */}
         {ticks.map((t) => (
           <text
             key={"l" + t}
             x={W - 2}
             y={y(t) + 3}
             textAnchor="end"
-            className="fill-muted-foreground font-mono"
-            style={{ fontSize: 9 }}
+            className="fill-muted-foreground/50 font-mono"
+            style={{ fontSize: 8 }}
           >
             {Math.round(t)}
           </text>
