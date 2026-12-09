@@ -9,8 +9,8 @@ import {
 } from "../src/lib/instruments";
 import { builtinProfile, DEFAULT_FLAGS } from "../src/lib/instrument-row";
 import { evaluate, openTrade, stepTrade, closeTrade, type Trade } from "../src/lib/engine";
+import { squareOffDueFor } from "../src/lib/session";
 import type { Candle, Strike } from "../src/lib/sim";
-import type { MarketTapeSnapshot } from "../src/lib/snapshots";
 
 interface RunnerMarketState {
   candles: Candle[];
@@ -164,14 +164,6 @@ function fmtTradeAlert(tr: Trade, headline: string, ltp?: number): string {
   );
 }
 
-function squareOffDueFor(p: InstrumentProfile, now: number): boolean {
-  const d = new Date(now);
-  const istMinutes = ((d.getUTCHours() + 5) * 60 + d.getUTCMinutes() + 30) % 1440;
-  const [sh, sm] = p.sessionSquareOff.split(":").map(Number);
-  const sqTarget = (sh ?? 0) * 60 + (sm ?? 0);
-  return istMinutes >= sqTarget;
-}
-
 async function main() {
   const clientId = process.env.DHAN_CLIENT_ID;
   const token = process.env.DHAN_ACCESS_TOKEN;
@@ -198,7 +190,7 @@ async function main() {
 
   for (const id of enabledInstruments) {
     const P = INSTRUMENTS[id] || builtinProfile(id);
-    console.log(`\n--- Scanning ${id} (${P.name}) ---`);
+    console.log(`\n--- Scanning ${id} (${P.label}) ---`);
 
     try {
       // 1. Resolve Contract Expiry & Rollover
@@ -239,7 +231,7 @@ async function main() {
         }
       }
 
-           // 2. Fetch Candles & Option Chain
+      // 2. Fetch Candles & Option Chain
       const [candleRes, chainRes] = (await Promise.all([
         dhanRequest({
           clientId,
@@ -255,12 +247,12 @@ async function main() {
           payload: { securityId: futId },
           profile: P,
         }),
-      ])) as [{ candles?: Candle[] }, { strikes?: Strike[]; spot?: number }];
-
+      ])) as [{ candles?: Candle[] }, { chain?: Strike[]; spot?: number }];
 
       const candles = candleRes.candles ?? [];
       const chain = chainRes.chain ?? [];
-      const ltp = chainRes.spot ?? (candles.length > 0 ? candles[candles.length - 1]?.c ?? null : null);
+      // Prioritize futures traded candle price for accurate futures trade monitoring
+      const ltp = (candles.length > 0 ? candles[candles.length - 1]?.c : null) ?? chainRes.spot ?? null;
 
       if (!candles || candles.length < 2) {
         console.warn(`[${id}] Insufficient candle data (${candles.length} candles).`);
@@ -284,14 +276,13 @@ async function main() {
       const closed = candles.slice(0, -1);
       const ev = evaluate(closed, chain, P, now, DEFAULT_FLAGS);
 
-          // Record 5M Market Tape snapshot
+      // Record 5M Market Tape snapshot
       if (hasNewCandle && ev.analysis) {
         if (!state.snapshots) state.snapshots = {};
         if (!state.snapshots[id]) state.snapshots[id] = [];
         state.snapshots[id].unshift(extractMarketSnapshot(id, lastClosed.t, ev));
         state.snapshots[id] = state.snapshots[id].slice(0, 150);
       }
-
 
       // Notify confirmed reversals standing by
       if (ev.reversal?.isQualified && ev.reversal.reversalSignal) {
