@@ -1,3 +1,4 @@
+import { extractMarketSnapshot, type MarketTapeSnapshot } from "../src/lib/snapshots";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { dhanRequest } from "../src/lib/dhan-core";
@@ -283,29 +284,14 @@ async function main() {
       const closed = candles.slice(0, -1);
       const ev = evaluate(closed, chain, P, now, DEFAULT_FLAGS);
 
-      // Record 5M Market Tape snapshot
+          // Record 5M Market Tape snapshot
       if (hasNewCandle && ev.analysis) {
         if (!state.snapshots) state.snapshots = {};
         if (!state.snapshots[id]) state.snapshots[id] = [];
-
-        const snap: MarketTapeSnapshot = {
-          t: lastClosed.t,
-          instrument: id,
-          ltp: ltp ?? lastClosed.c,
-          cvd: lastClosed.d ?? 0,
-          cvdSlope: ev.cvdSlope,
-          gex: ev.analysis.netGex,
-          gammaFlip: ev.analysis.gammaFlipStrike,
-          vah: ev.auction.vah,
-          val: ev.auction.val,
-          poc: ev.auction.poc,
-          callWall: ev.analysis.callWall,
-          putWall: ev.analysis.putWall,
-          maxPain: ev.analysis.maxPain,
-          bias: ev.analysis.regime,
-        };
-        state.snapshots[id].unshift(snap);
+        state.snapshots[id].unshift(extractMarketSnapshot(id, lastClosed.t, ev));
+        state.snapshots[id] = state.snapshots[id].slice(0, 150);
       }
+
 
       // Notify confirmed reversals standing by
       if (ev.reversal?.isQualified && ev.reversal.reversalSignal) {
