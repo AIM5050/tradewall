@@ -1,6 +1,7 @@
-import { writeFileSync, readFileSync, existsSync } from "fs";
-import { resolve } from "path";
-import { dhanCall } from "../src/lib/dhan-core";
+import { extractMarketSnapshot, type MarketTapeSnapshot } from "../src/lib/snapshots";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { dhanRequest } from "../src/lib/dhan-core";
 import {
   INSTRUMENTS,
   type InstrumentId,
@@ -10,13 +11,12 @@ import { builtinProfile, DEFAULT_FLAGS } from "../src/lib/instrument-row";
 import { evaluate, openTrade, stepTrade, closeTrade, type Trade } from "../src/lib/engine";
 import { squareOffDueFor } from "../src/lib/session";
 import type { Candle, Strike } from "../src/lib/sim";
-import { extractMarketSnapshot, type MarketTapeSnapshot } from "../src/lib/snapshots";
 
 interface RunnerMarketState {
   candles: Candle[];
-  strikes: Strike[];
+  chain: Strike[];
   ltp: number | null;
-  timestamp: string;
+  updatedAt: string;
 }
 
 interface RunnerState {
@@ -33,8 +33,8 @@ const STATE_FILE = resolve(process.cwd(), "state.json");
 const JOURNAL_FILE = resolve(process.cwd(), "journal.json");
 
 function loadState(): RunnerState {
-  if (existsSync(STATE_FILE)) {
-    try {
+  try {
+    if (existsSync(STATE_FILE)) {
       const raw = readFileSync(STATE_FILE, "utf-8");
       const data = JSON.parse(raw);
       return {
@@ -46,9 +46,9 @@ function loadState(): RunnerState {
         snapshots: data.snapshots ?? {},
         market: data.market ?? {},
       };
-    } catch (e) {
-      console.warn("Could not parse state.json, initializing fresh state:", e);
     }
+  } catch (e) {
+    console.warn("Could not parse state.json, initializing fresh state:", e);
   }
   return {
     lastClosedT: {},
@@ -65,12 +65,13 @@ function loadJournal(state: RunnerState): Trade[] {
   if (existsSync(JOURNAL_FILE)) {
     try {
       const raw = readFileSync(JOURNAL_FILE, "utf-8");
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) return parsed;
+      const list = JSON.parse(raw);
+      if (Array.isArray(list)) return list;
     } catch (e) {
       console.warn("Could not parse journal.json:", e);
     }
   }
+  // Fallback: seed from state.json if journal.json does not exist yet
   try {
     if (Array.isArray(state.closedTrades) && state.closedTrades.length > 0) {
       return [...state.closedTrades];
@@ -84,7 +85,7 @@ function saveStateAndJournal(s: RunnerState, j: Trade[]) {
   const map = new Map<string, Trade>();
   for (const t of j) {
     if (!t) continue;
-    // Ensure every trade has an instrument-prefixed ID so simultaneous trades never overwrite
+    // Ensure every trade has an instrument-prefixed ID so simultaneous trades never collide
     if (t.instrument && t.id && !t.id.startsWith(t.instrument)) {
       t.id = `${t.instrument}-${t.id}`;
     }
@@ -128,140 +129,166 @@ async function notify(text: string) {
         }),
       });
       if (!res.ok) {
-        console.warn(`Telegram send failed for chat ${cid}:`, await res.text());
+        console.error(`Telegram alert failed for chat ${cid}:`, await res.text());
       }
     } catch (e) {
-      console.warn(`Telegram error for chat ${cid}:`, e);
+      console.error(`Telegram notification error for chat ${cid}:`, e);
     }
   }
 }
 
-function fmtTradeAlert(t: Trade, headline: string, ltp?: number | null): string {
-  const isClosed = t.status === "CLOSED";
-  const icon = isClosed ? (t.outcome === "WIN" ? "🏆" : t.outcome === "LOSS" ? "🛑" : "⚖️") : "⚡";
-  const ptsStr = t.points !== undefined ? `${t.points >= 0 ? "+" : ""}${t.points} pts` : "";
-  const rrStr = t.rr !== undefined ? `(${t.rr >= 0 ? "+" : ""}${t.rr}R)` : "";
-  const pnlDisplay = isClosed ? `\n<b>Result:</b> ${t.outcome} · ${ptsStr} ${rrStr}` : "";
-  const priceDisplay = isClosed
-    ? `\n<b>Exit Price:</b> ${t.exit ?? ltp ?? t.lastPrice}`
-    : ltp
-    ? `\n<b>Current Price (LTP):</b> ${ltp}`
-    : "";
+function fmtTradeAlert(tr: Trade, headline: string, ltp?: number | null): string {
+  const isBuy = tr.dir === "BUY";
+  const icon =
+    tr.status === "CLOSED"
+      ? tr.outcome === "WIN"
+        ? "🏆"
+        : tr.outcome === "LOSS"
+        ? "🛑"
+        : "⚖️"
+      : isBuy
+      ? "🟢"
+      : "🔴";
+  const livePrice = ltp ?? tr.lastPrice ?? (tr.status === "CLOSED" ? tr.exit : tr.entry);
 
-  return [
-    `${icon} <b>${headline}</b>`,
-    `<b>Instrument:</b> ${t.instrument ?? "CRUDEOIL"} (${t.dir}) · ${t.grade ?? "A+"} (${t.confidence ?? 65}%)`,
-    `<b>Setup:</b> ${t.setup}`,
-    `<b>Entry:</b> ${t.entry} | <b>SL:</b> ${t.sl}${t.sl !== t.initialSl ? " (Trailed)" : ""}`,
-    `<b>T1:</b> ${t.t1} | <b>T2:</b> ${t.t2}${priceDisplay}${pnlDisplay}`,
-    isClosed && t.autopsy ? `<b>Autopsy:</b> <i>${t.autopsy}</i>` : "",
-  ]
-    .filter(Boolean)
-    .join("\n");
+  const ptsFromEntry = livePrice ? (isBuy ? livePrice - tr.entry : tr.entry - livePrice) : 0;
+  const rMultiple = tr.risk > 0 ? (ptsFromEntry / tr.risk).toFixed(1) : "0.0";
+  const ptsSign = ptsFromEntry >= 0 ? "+" : "";
+
+  let liveText = "";
+  if (tr.status === "CLOSED") {
+    const finalPts = tr.points != null ? `${tr.points >= 0 ? "+" : ""}${tr.points.toFixed(1)} pts` : "";
+    const finalR = tr.rr != null ? `(${tr.rr}R)` : "";
+    liveText = `🏁 <b>Exit Price:</b> <code>${tr.exit ?? livePrice}</code> | P&L: <b>${finalPts} ${finalR}</b>`;
+  } else {
+    liveText = `📍 <b>LTP:</b> <code>${livePrice}</code> (${ptsSign}${ptsFromEntry.toFixed(1)} pts · ${rMultiple}R from entry)`;
+  }
+
+  const isTrailed = tr.sl !== tr.initialSl;
+  const slTag = isTrailed ? " (Trailed)" : "";
+
+  return (
+    `${icon} <b>${headline}</b>\n\n` +
+    `<b>${tr.instrument}</b> · <b>${tr.dir}</b> (${tr.grade ?? "A+"} ${tr.confidence ?? 80}%)\n` +
+    `${liveText}\n` +
+    `🎯 <b>Order Plan:</b> Entry <code>${tr.entry}</code> | SL <code>${tr.sl}</code>${slTag}\n` +
+    `🏁 <b>Targets:</b> T1 <code>${tr.t1}</code> · T2 <code>${tr.t2}</code> (Risk: ${tr.risk} pts)\n` +
+    `📋 <b>Setup:</b> <i>${tr.setup}</i>\n` +
+    (tr.autopsy ? `🔍 <b>Autopsy:</b> <i>${tr.autopsy}</i>` : "")
+  );
 }
 
 async function main() {
   const clientId = process.env.DHAN_CLIENT_ID;
-  const accessToken = process.env.DHAN_ACCESS_TOKEN;
+  const token = process.env.DHAN_ACCESS_TOKEN;
 
-  if (!clientId || !accessToken) {
-    console.error("Missing DHAN_CLIENT_ID or DHAN_ACCESS_TOKEN in env.");
+  if (!clientId || !token) {
+    console.error("Missing DHAN_CLIENT_ID or DHAN_ACCESS_TOKEN in runner environment.");
     process.exit(1);
   }
 
-  const creds = { clientId, accessToken };
   const state = loadState();
   const journal = loadJournal(state);
   const now = Date.now();
+  const enabledInstruments: InstrumentId[] = [
+    "CRUDEOIL",
+    "NATURALGAS",
+    "COPPER",
+    "GOLDM",
+    "SILVERM",
+    "NIFTY",
+    "BANKNIFTY",
+  ];
 
-  const instrumentIds = Object.keys(INSTRUMENTS) as InstrumentId[];
+  console.log(`Starting scan for ${enabledInstruments.length} instruments at ${new Date(now).toISOString()}`);
 
-  if (!state.market) state.market = {};
-  if (!state.lastReversalT) state.lastReversalT = {};
-
-  for (const id of instrumentIds) {
-    const P = builtinProfile(id) || INSTRUMENTS[id];
-    console.log(`\nScanning [${id}] (${P.label})...`);
+  for (const id of enabledInstruments) {
+    const P = INSTRUMENTS[id] || builtinProfile(id);
+    console.log(`\n--- Scanning ${id} (${P.label}) ---`);
 
     try {
-      // 1. Resolve Active Futures Contract Scrip
-      let futScrip = state.futScrips[id];
-      const todayStr = new Date(now).toISOString().slice(0, 10);
-
-      if (!futScrip || (futScrip.expiry && futScrip.expiry < todayStr)) {
-        console.log(`[${id}] Resolving active futures scrip...`);
-        const scripRes = (await dhanCall(creds, {
-          action: "scrip",
-          exchange: P.scripExch,
-          segment: P.futSegment,
-          instrument: P.futInstrument,
-          symbol: P.symbolPrefix,
-        })) as { id: string; symbol: string; expiry: string } | null;
-
-        if (scripRes?.id) {
-          futScrip = scripRes;
-          state.futScrips[id] = scripRes;
-          console.log(`[${id}] Found contract ${futScrip.symbol} (ID: ${futScrip.id})`);
+      // 1. Resolve Contract Expiry & Rollover
+      let futId = process.env[`DHAN_${id}_FUT_ID`];
+      if (!futId && state.futScrips[id]?.id) {
+        const cached = state.futScrips[id];
+        const expiryDate = cached.expiry ? new Date(cached.expiry).getTime() : 0;
+        if (expiryDate > 0 && expiryDate <= now) {
+          console.log(`[${id}] Contract ${cached.symbol} expired at ${cached.expiry}. Discarding stale ID.`);
+          delete state.futScrips[id];
+          state.lastClosedT[id] = 0;
         } else {
-          console.warn(`[${id}] Could not resolve futures scrip, skipping.`);
+          futId = cached.id;
+        }
+      }
+
+      if (!futId) {
+        console.log(`[${id}] Looking up active near-month contract via Dhan scrip master...`);
+        const scripRes = (await dhanRequest({
+          clientId,
+          token,
+          action: "scrip",
+          payload: { instrument: id },
+          profile: P,
+        })) as { securityId?: string; symbol?: string; expiry?: string };
+
+        if (scripRes?.securityId) {
+          futId = scripRes.securityId;
+          state.futScrips[id] = {
+            id: futId,
+            symbol: scripRes.symbol || `${id}-NEAR-FUT`,
+            expiry: scripRes.expiry || "",
+          };
+          console.log(`[${id}] Resolved active contract: ${state.futScrips[id].symbol} (ID: ${futId})`);
+        } else {
+          console.warn(`[${id}] Could not resolve contract ID from scrip master. Skipping.`);
           continue;
         }
       }
 
-      // 2. Fetch 5M Intraday Candles + Option Chain in Parallel
-      const underlyingScrip =
-        P.chainUnderlying.scrip === "FUT"
-          ? Number(futScrip.id)
-          : P.chainUnderlying.scrip;
-
+      // 2. Fetch Candles & Option Chain
       const [candleRes, chainRes] = (await Promise.all([
-        dhanCall(creds, {
+        dhanRequest({
+          clientId,
+          token,
           action: "intraday",
-          securityId: futScrip.id,
-          exchangeSegment: P.futSegment,
-          instrument: P.futInstrument,
+          payload: { securityId: futId, segment: P.futSegment, days: 5 },
+          profile: P,
         }),
-        dhanCall(creds, {
+        dhanRequest({
+          clientId,
+          token,
           action: "optionchain",
-          underlyingScrip,
-          underlyingSeg: P.chainUnderlying.seg,
+          payload: { securityId: futId },
+          profile: P,
         }),
-      ])) as [{ candles: Candle[] }, { chain: Strike[]; spot?: number }];
+      ])) as [{ candles?: Candle[] }, { chain?: Strike[]; spot?: number }];
 
-      const candles = candleRes?.candles ?? [];
-      const strikes = chainRes?.chain ?? [];
+      const candles = candleRes.candles ?? [];
+      const chain = chainRes.chain ?? [];
+      // Prioritize futures traded candle price for accurate futures trade monitoring
+      const ltp = (candles.length > 0 ? candles[candles.length - 1]?.c : null) ?? chainRes.spot ?? null;
 
-      if (!candles || candles.length < 15) {
-        console.warn(`[${id}] Insufficient candle data (${candles.length} bars), skipping.`);
+      if (!candles || candles.length < 2) {
+        console.warn(`[${id}] Insufficient candle data (${candles.length} candles).`);
         continue;
       }
 
-      // Prioritize actual futures candle close over cash spot index
-      const ltp =
-        (candles.length > 0 ? candles[candles.length - 1]?.c : null) ??
-        chainRes.spot ??
-        null;
+      const lastClosed = candles[candles.length - 2];
+      if (!lastClosed) continue;
 
+      const hasNewCandle = lastClosed.t !== state.lastClosedT[id];
+
+      // Save market state for frontend consumption
+      if (!state.market) state.market = {};
       state.market[id] = {
         candles,
-        strikes,
+        chain,
         ltp,
-        timestamp: new Date().toISOString(),
+        updatedAt: new Date(now).toISOString(),
       };
 
-      const closedCandles = candles.slice(0, -1);
-      if (closedCandles.length < 12) {
-        console.warn(`[${id}] Not enough closed candles, skipping.`);
-        continue;
-      }
-
-      const lastClosed = closedCandles[closedCandles.length - 1]!;
-      const previousClosedT = state.lastClosedT[id] ?? 0;
-      const hasNewCandle = lastClosed.t > previousClosedT;
-
-      console.log(`[${id}] Latest closed bar: ${new Date(lastClosed.t).toISOString()} (LTP: ${ltp})`);
-
-      const ev = evaluate(closedCandles, strikes, P, now, DEFAULT_FLAGS);
+      const closed = candles.slice(0, -1);
+      const ev = evaluate(closed, chain, P, now, DEFAULT_FLAGS);
 
       // Record 5M Market Tape snapshot
       if (hasNewCandle && ev.analysis) {
@@ -271,40 +298,39 @@ async function main() {
         state.snapshots[id] = state.snapshots[id].slice(0, 150);
       }
 
-      // Notify Reversal Radar alert
-      if (ev.reversal?.isQualified && ev.reversal.signal !== "NONE") {
-        const lastRev = state.lastReversalT[id] ?? 0;
-        if (lastClosed.t > lastRev) {
+      // Notify confirmed reversals standing by
+      if (ev.reversal?.isQualified && ev.reversal.signal && ev.reversal.signal !== "NONE") {
+        const rev = ev.reversal;
+        const lastRevT = state.lastReversalT?.[id] ?? 0;
+        if (lastClosed.t !== lastRevT) {
+          if (!state.lastReversalT) state.lastReversalT = {};
           state.lastReversalT[id] = lastClosed.t;
-          const revDir = ev.reversal.signal;
-          const revIcon = revDir === "BULLISH" ? "🟢" : "🔴";
-          const alertHtml = [
-            `⚡ <b>REVERSAL RADAR CONFIRMED (${id})</b>`,
-            `${revIcon} <b>Direction:</b> ${revDir} (${ev.reversal.confidence}% confidence)`,
-            `<b>Trigger:</b> ${ev.reversal.catalyst}`,
-            `<b>Swept Level:</b> ${ev.reversal.sweptLevel} (by ${ev.reversal.sweepDepth.toFixed(1)} pts)`,
-            `<b>Delta / Absorption:</b> ${ev.reversal.volumeProfile}`,
-            `<i>Standing by for candle close trigger or confirmation.</i>`,
-          ].join("\n");
+          const revDir = rev.signal === "BULLISH" ? "🟢 BULLISH" : "🔴 BEARISH";
+          const alertHtml =
+            `<b>⚡ REVERSAL RADAR CONFIRMED</b>\n\n` +
+            `<b>${id}</b> · ${revDir} (${rev.confidence ?? 85}%)\n` +
+            `Catalyst: <i>${rev.catalyst}</i>\n` +
+            `Swept Level: <code>${rev.sweptLevel}</code> (${rev.sweepDepth.toFixed(1)} pts)\n` +
+            `LTP: <code>${ltp}</code>\n` +
+            `Note: Standing by for candle close trigger.`;
           await notify(alertHtml);
         }
       }
 
-      // 3. Manage Existing Open Trade (Trailing stop ratchet & accurate autopsies)
-      let existingTrade = state.openTrades[id];
-      if (existingTrade) {
-        const currentPrice = ltp ?? lastClosed.c;
-        const stepped = stepTrade(existingTrade, lastClosed, {
+      // 3. Trade Management
+      const existing = state.openTrades[id];
+      if (existing) {
+        const stepped = stepTrade(existing, lastClosed, {
           fvgs: ev.fvgs,
           cvdSlope: ev.cvdSlope,
           swings: ev.ms.swings,
         });
 
         if (squareOffDueFor(P, now)) {
-          const closedTr = closeTrade(stepped, currentPrice, now, "EOD_SQUAREOFF");
+          const closedTrade = closeTrade(stepped, ltp ?? lastClosed.c, now, "EOD_SQUAREOFF");
           delete state.openTrades[id];
-          journal.unshift(closedTr);
-          await notify(fmtTradeAlert(closedTr, `SESSION SQUARE-OFF (${id})`, currentPrice));
+          journal.unshift(closedTrade);
+          await notify(fmtTradeAlert(closedTrade, `SESSION SQUARE-OFF (${id})`, ltp));
         } else if (stepped.status === "CLOSED") {
           delete state.openTrades[id];
           journal.unshift(stepped);
@@ -312,16 +338,16 @@ async function main() {
           const isT1Runner = stepped.autopsy?.includes("Target 1");
           const isTrailing = stepped.autopsy?.toLowerCase().includes("trailing");
           const headline = isT2
-            ? `TARGET 2 FULL EXTENSION ACHIEVED (${id})`
+            ? `TARGET 2 ACHIEVED (${id})`
             : isT1Runner
-            ? `T1 ACHIEVED · TRAILING RUNNER CLOSED (${id})`
-            : isTrailing
-            ? `TRAILING STOP LOSS HIT (${id})`
-            : `STOP LOSS HIT (${id})`;
-          await notify(fmtTradeAlert(stepped, headline, currentPrice));
+              ? `TARGET 1 RUNNER CLOSED (${id})`
+              : isTrailing
+                ? `TRAILING STOP HIT (${id})`
+                : `STOP LOSS HIT (${id})`;
+          await notify(fmtTradeAlert(stepped, headline, ltp));
         } else {
-          if (stepped.sl !== existingTrade.sl || stepped.t1Hit !== existingTrade.t1Hit) {
-            await notify(fmtTradeAlert(stepped, `SL RATCHETED / TRAILING (${id})`, currentPrice));
+          if (stepped.sl !== existing.sl || stepped.t1Hit !== existing.t1Hit) {
+            await notify(fmtTradeAlert(stepped, `SL RATCHETED / TRAILING (${id})`, ltp));
           }
           state.openTrades[id] = stepped;
         }
@@ -343,10 +369,10 @@ async function main() {
   }
 
   saveStateAndJournal(state, journal);
-  console.log(`Market scan complete. State and journal updated (${journal.length} total closed trades in archive).`);
+  console.log(`Scan completed at ${new Date().toISOString()}`);
 }
 
-main().catch((e) => {
-  console.error("Runner failed:", e);
+main().catch((err) => {
+  console.error("Runner failed:", err);
   process.exit(1);
 });
