@@ -5,6 +5,7 @@ import { ArrowLeft, RefreshCw, Filter } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { journalStats, type Trade } from "@/lib/engine";
+import { INSTRUMENTS, type InstrumentId } from "@/lib/instruments";
 import { useJournal, useSettings } from "@/hooks/use-desk";
 import { Panel, Stat } from "@/components/desk/Widgets";
 import { getDeskTrades } from "@/lib/desk.functions";
@@ -39,6 +40,23 @@ function sanitizeTimestamp(val: unknown): number {
     if (!Number.isNaN(parsed)) return parsed;
   }
   return Date.now();
+}
+
+function getLotMultiplier(inst?: string): number {
+  if (!inst) return 1;
+  const upper = inst.toUpperCase() as InstrumentId;
+  return INSTRUMENTS[upper]?.lot ?? 1;
+}
+
+function formatRupees(amount: number): string {
+  const sign = amount > 0 ? "+" : amount < 0 ? "-" : "";
+  const abs = Math.abs(amount);
+  const formatted = new Intl.NumberFormat("en-IN", {
+    style: "currency",
+    currency: "INR",
+    maximumFractionDigits: 0,
+  }).format(abs);
+  return `${sign}${formatted}`;
 }
 
 function Journal() {
@@ -126,7 +144,24 @@ function Journal() {
 
   const s = journalStats(trades);
   const open = trades.filter((t) => t.status === "OPEN");
-  const eq = [{ v: 0 }, ...s.equity];
+
+  // Rupee P&L analytics across trades
+  const { totalPnlRupees, equityRupees } = useMemo(() => {
+    let running = 0;
+    const curve: { t: number; v: number }[] = [];
+    for (const t of s.closed) {
+      const mult = getLotMultiplier(t.instrument);
+      const rupeePnl = (t.points ?? 0) * mult;
+      running += rupeePnl;
+      curve.push({ t: t.closedAt ?? t.openedAt, v: running });
+    }
+    return {
+      totalPnlRupees: running,
+      equityRupees: curve,
+    };
+  }, [s.closed]);
+
+  const eq = [{ v: 0 }, ...equityRupees];
   const lo = Math.min(...eq.map((e) => e.v));
   const hi = Math.max(...eq.map((e) => e.v));
   const W = 1000, H = 200;
@@ -208,15 +243,26 @@ function Journal() {
         <Stat k="Trades" v={String(s.total)} />
         <Stat k="Win rate" v={`${s.winRate.toFixed(1)}%`} tone={s.winRate >= 50 ? "bull" : "bear"} />
         <Stat k="Profit factor" v={Number.isFinite(s.profitFactor) ? s.profitFactor.toFixed(2) : "∞"} tone={s.profitFactor >= 1 ? "bull" : "bear"} />
-        <Stat k="Total points" v={`${s.totalPoints >= 0 ? "+" : ""}${s.totalPoints.toFixed(1)}`} tone={s.totalPoints >= 0 ? "bull" : "bear"} />
-        <Stat k="Avg R" v={s.avgRR.toFixed(2)} />
+        <Stat 
+          k="Net P&L (₹)" 
+          v={formatRupees(totalPnlRupees)} 
+          tone={totalPnlRupees >= 0 ? "bull" : "bear"} 
+        />
+        {selectedInst === "ALL" ? (
+          <Stat k="Net R" v={`${s.totalR >= 0 ? "+" : ""}${s.totalR.toFixed(1)}R`} tone={s.totalR >= 0 ? "bull" : "bear"} />
+        ) : (
+          <Stat k="Total points" v={`${s.totalPoints >= 0 ? "+" : ""}${s.totalPoints.toFixed(1)}`} tone={s.totalPoints >= 0 ? "bull" : "bear"} />
+        )}
         <Stat k="W / L / BE" v={`${s.wins} / ${s.losses} / ${s.be}`} />
       </div>
 
-      <Panel title={`Equity curve (${source === "live" ? "Server Verified" : "Demo Simulation"})`} className="mb-3">
+      <Panel 
+        title={`Equity curve · ₹ Net P&L (${source === "live" ? "Server Verified" : "Demo Simulation"}: ${formatRupees(totalPnlRupees)})`} 
+        className="mb-3"
+      >
         <svg viewBox={`0 0 ${W} ${H}`} className="h-48 w-full" preserveAspectRatio="none">
           <line x1={0} x2={W} y1={zeroY} y2={zeroY} className="stroke-border" strokeDasharray="4 4" />
-          <polyline points={pts} fill="none" strokeWidth={2} className={s.totalPoints >= 0 ? "stroke-bull" : "stroke-bear"} vectorEffect="non-scaling-stroke" />
+          <polyline points={pts} fill="none" strokeWidth={2} className={totalPnlRupees >= 0 ? "stroke-bull" : "stroke-bear"} vectorEffect="non-scaling-stroke" />
         </svg>
       </Panel>
 
@@ -227,7 +273,7 @@ function Journal() {
           <table className="w-full font-mono text-xs">
             <thead className="text-left text-muted-foreground">
               <tr>
-                {["Instrument", "Opened", "Grade", "Conf", "Setup", "Dir", "Entry", "SL", "T1", "T2", "Exit", "Pts", "R", "Hold", "Result", "Autopsy"].map((h) => (
+                {["Instrument", "Opened", "Grade", "Conf", "Setup", "Dir", "Entry", "SL", "T1", "T2", "Exit", "Pts", "P&L (₹)", "R", "Hold", "Result", "Autopsy"].map((h) => (
                   <th key={h} className="px-2 py-1 font-normal whitespace-nowrap">{h}</th>
                 ))}
               </tr>
@@ -237,6 +283,8 @@ function Journal() {
                 const opMs = sanitizeTimestamp(t.openedAt);
                 const clMs = t.closedAt ? sanitizeTimestamp(t.closedAt) : opMs;
                 const holdMin = Math.max(0, Math.round((clMs - opMs) / 60000));
+                const lot = getLotMultiplier(t.instrument);
+                const pnlInRupees = (t.points ?? 0) * lot;
 
                 return (
                   <tr key={t.id} className="border-t border-border align-top">
@@ -261,6 +309,9 @@ function Journal() {
                     <td className={cn("px-2 py-1.5 font-bold whitespace-nowrap", (t.points ?? 0) >= 0 ? "text-bull" : "text-bear")}>
                       {(t.points ?? 0) >= 0 ? "+" : ""}{t.points}
                     </td>
+                    <td className={cn("px-2 py-1.5 font-bold whitespace-nowrap", pnlInRupees >= 0 ? "text-bull" : "text-bear")}>
+                      {formatRupees(pnlInRupees)}
+                    </td>
                     <td className="px-2 py-1.5 whitespace-nowrap">{t.rr}</td>
                     <td className="px-2 py-1.5 whitespace-nowrap">{holdMin}m</td>
                     <td className={cn("px-2 py-1.5 font-bold whitespace-nowrap", t.outcome === "WIN" ? "text-bull" : t.outcome === "LOSS" ? "text-bear" : "text-warn")}>
@@ -272,7 +323,7 @@ function Journal() {
               })}
               {s.closed.length === 0 && (
                 <tr>
-                  <td colSpan={16} className="py-6 text-center text-muted-foreground">
+                  <td colSpan={17} className="py-6 text-center text-muted-foreground">
                     {source === "live" ? "No server-tracked trades closed yet." : "No demo trades recorded."}
                   </td>
                 </tr>
