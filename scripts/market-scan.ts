@@ -1,7 +1,6 @@
-import { extractMarketSnapshot, type MarketTapeSnapshot } from "../src/lib/snapshots";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { resolve } from "node:path";
-import { dhanRequest } from "../src/lib/dhan-core";
+import { writeFileSync, readFileSync, existsSync } from "fs";
+import { resolve } from "path";
+import { dhanCall } from "../src/lib/dhan-core";
 import {
   INSTRUMENTS,
   type InstrumentId,
@@ -11,12 +10,13 @@ import { builtinProfile, DEFAULT_FLAGS } from "../src/lib/instrument-row";
 import { evaluate, openTrade, stepTrade, closeTrade, type Trade } from "../src/lib/engine";
 import { squareOffDueFor } from "../src/lib/session";
 import type { Candle, Strike } from "../src/lib/sim";
+import { extractMarketSnapshot, type MarketTapeSnapshot } from "../src/lib/snapshots";
 
 interface RunnerMarketState {
   candles: Candle[];
-  chain: Strike[];
+  strikes: Strike[];
   ltp: number | null;
-  updatedAt: string;
+  timestamp: string;
 }
 
 interface RunnerState {
@@ -33,8 +33,8 @@ const STATE_FILE = resolve(process.cwd(), "state.json");
 const JOURNAL_FILE = resolve(process.cwd(), "journal.json");
 
 function loadState(): RunnerState {
-  try {
-    if (existsSync(STATE_FILE)) {
+  if (existsSync(STATE_FILE)) {
+    try {
       const raw = readFileSync(STATE_FILE, "utf-8");
       const data = JSON.parse(raw);
       return {
@@ -46,9 +46,9 @@ function loadState(): RunnerState {
         snapshots: data.snapshots ?? {},
         market: data.market ?? {},
       };
+    } catch (e) {
+      console.warn("Could not parse state.json, initializing fresh state:", e);
     }
-  } catch (e) {
-    console.warn("Could not parse state.json, initializing fresh state:", e);
   }
   return {
     lastClosedT: {},
@@ -61,21 +61,19 @@ function loadState(): RunnerState {
   };
 }
 
-function loadJournal(): Trade[] {
-  try {
-    if (existsSync(JOURNAL_FILE)) {
+function loadJournal(state: RunnerState): Trade[] {
+  if (existsSync(JOURNAL_FILE)) {
+    try {
       const raw = readFileSync(JOURNAL_FILE, "utf-8");
-      const list = JSON.parse(raw);
-      if (Array.isArray(list)) return list;
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return parsed;
+    } catch (e) {
+      console.warn("Could not parse journal.json:", e);
     }
-  } catch (e) {
-    console.warn("Could not parse journal.json:", e);
   }
-  // Fallback: seed from state.json if journal.json does not exist yet
   try {
-    if (existsSync(STATE_FILE)) {
-      const stateData = JSON.parse(readFileSync(STATE_FILE, "utf-8"));
-      if (Array.isArray(stateData.closedTrades)) return stateData.closedTrades;
+    if (Array.isArray(state.closedTrades) && state.closedTrades.length > 0) {
+      return [...state.closedTrades];
     }
   } catch {}
   return [];
@@ -85,7 +83,13 @@ function saveStateAndJournal(s: RunnerState, j: Trade[]) {
   // 1. Maintain full, permanent history in journal.json (deduplicated by trade ID)
   const map = new Map<string, Trade>();
   for (const t of j) {
-    if (t?.id) map.set(t.id, t);
+    if (!t) continue;
+    // Ensure every trade has an instrument-prefixed ID so simultaneous trades never overwrite
+    if (t.instrument && t.id && !t.id.startsWith(t.instrument)) {
+      t.id = `${t.instrument}-${t.id}`;
+    }
+    const key = t.id || `${t.instrument ?? "UNK"}-${t.openedAt}-${t.dir}`;
+    map.set(key, t);
   }
   const fullJournal = Array.from(map.values()).sort(
     (a, b) => (b.closedAt ?? b.openedAt) - (a.closedAt ?? a.openedAt)
@@ -124,157 +128,140 @@ async function notify(text: string) {
         }),
       });
       if (!res.ok) {
-        console.error(`Telegram alert failed for chat ${cid}:`, await res.text());
+        console.warn(`Telegram send failed for chat ${cid}:`, await res.text());
       }
     } catch (e) {
-      console.error(`Telegram notification error for chat ${cid}:`, e);
+      console.warn(`Telegram error for chat ${cid}:`, e);
     }
   }
 }
 
-function fmtTradeAlert(tr: Trade, headline: string, ltp?: number): string {
-  const isBuy = tr.dir === "BUY";
-  const icon = isBuy ? "🟢" : "🔴";
-  const livePrice = ltp ?? tr.lastPrice ?? (tr.status === "CLOSED" ? tr.exit : tr.entry);
+function fmtTradeAlert(t: Trade, headline: string, ltp?: number | null): string {
+  const isClosed = t.status === "CLOSED";
+  const icon = isClosed ? (t.outcome === "WIN" ? "🏆" : t.outcome === "LOSS" ? "🛑" : "⚖️") : "⚡";
+  const ptsStr = t.points !== undefined ? `${t.points >= 0 ? "+" : ""}${t.points} pts` : "";
+  const rrStr = t.rr !== undefined ? `(${t.rr >= 0 ? "+" : ""}${t.rr}R)` : "";
+  const pnlDisplay = isClosed ? `\n<b>Result:</b> ${t.outcome} · ${ptsStr} ${rrStr}` : "";
+  const priceDisplay = isClosed
+    ? `\n<b>Exit Price:</b> ${t.exit ?? ltp ?? t.lastPrice}`
+    : ltp
+    ? `\n<b>Current Price (LTP):</b> ${ltp}`
+    : "";
 
-  const ptsFromEntry = livePrice ? (isBuy ? livePrice - tr.entry : tr.entry - livePrice) : 0;
-  const rMultiple = tr.risk > 0 ? (ptsFromEntry / tr.risk).toFixed(1) : "0.0";
-  const ptsSign = ptsFromEntry >= 0 ? "+" : "";
-
-  let liveText = "";
-  if (tr.status === "CLOSED") {
-    const finalPts = tr.points != null ? `${tr.points >= 0 ? "+" : ""}${tr.points.toFixed(1)} pts` : "";
-    const finalR = tr.rr != null ? `(${tr.rr}R)` : "";
-    liveText = `🏁 <b>Exit Price:</b> <code>${tr.exit ?? livePrice}</code> | P&L: <b>${finalPts} ${finalR}</b>`;
-  } else {
-    liveText = `📍 <b>LTP:</b> <code>${livePrice}</code> (${ptsSign}${ptsFromEntry.toFixed(1)} pts · ${rMultiple}R from entry)`;
-  }
-
-  const isTrailed = tr.sl !== tr.initialSl;
-  const slTag = isTrailed ? " (Trailed)" : "";
-
-  return (
-    `${icon} <b>${headline}</b>\n\n` +
-    `<b>${tr.instrument}</b> · <b>${tr.dir}</b> (${tr.grade ?? "A+"} ${tr.confidence ?? 80}%)\n` +
-    `${liveText}\n` +
-    `🎯 <b>Order Plan:</b> Entry <code>${tr.entry}</code> | SL <code>${tr.sl}</code>${slTag}\n` +
-    `🏁 <b>Targets:</b> T1 <code>${tr.t1}</code> · T2 <code>${tr.t2}</code> (Risk: ${tr.risk} pts)\n` +
-    `📋 <b>Setup:</b> <i>${tr.setup}</i>\n` +
-    (tr.autopsy ? `🔍 <b>Autopsy:</b> <i>${tr.autopsy}</i>` : "")
-  );
+  return [
+    `${icon} <b>${headline}</b>`,
+    `<b>Instrument:</b> ${t.instrument ?? "CRUDEOIL"} (${t.dir}) · ${t.grade ?? "A+"} (${t.confidence ?? 65}%)`,
+    `<b>Setup:</b> ${t.setup}`,
+    `<b>Entry:</b> ${t.entry} | <b>SL:</b> ${t.sl}${t.sl !== t.initialSl ? " (Trailed)" : ""}`,
+    `<b>T1:</b> ${t.t1} | <b>T2:</b> ${t.t2}${priceDisplay}${pnlDisplay}`,
+    isClosed && t.autopsy ? `<b>Autopsy:</b> <i>${t.autopsy}</i>` : "",
+  ]
+    .filter(Boolean)
+    .join("\n");
 }
 
 async function main() {
   const clientId = process.env.DHAN_CLIENT_ID;
-  const token = process.env.DHAN_ACCESS_TOKEN;
+  const accessToken = process.env.DHAN_ACCESS_TOKEN;
 
-  if (!clientId || !token) {
-    console.error("Missing DHAN_CLIENT_ID or DHAN_ACCESS_TOKEN in runner environment.");
+  if (!clientId || !accessToken) {
+    console.error("Missing DHAN_CLIENT_ID or DHAN_ACCESS_TOKEN in env.");
     process.exit(1);
   }
 
+  const creds = { clientId, accessToken };
   const state = loadState();
-  const journal = loadJournal();
+  const journal = loadJournal(state);
   const now = Date.now();
-  const enabledInstruments: InstrumentId[] = [
-    "CRUDEOIL",
-    "NATURALGAS",
-    "COPPER",
-    "GOLDM",
-    "SILVERM",
-    "NIFTY",
-    "BANKNIFTY",
-  ];
 
-  console.log(`Starting scan for ${enabledInstruments.length} instruments at ${new Date(now).toISOString()}`);
+  const instrumentIds = Object.keys(INSTRUMENTS) as InstrumentId[];
 
-  for (const id of enabledInstruments) {
-    const P = INSTRUMENTS[id] || builtinProfile(id);
-    console.log(`\n--- Scanning ${id} (${P.label}) ---`);
+  if (!state.market) state.market = {};
+  if (!state.lastReversalT) state.lastReversalT = {};
+
+  for (const id of instrumentIds) {
+    const P = builtinProfile(id) || INSTRUMENTS[id];
+    console.log(`\nScanning [${id}] (${P.label})...`);
 
     try {
-      // 1. Resolve Contract Expiry & Rollover
-      let futId = process.env[`DHAN_${id}_FUT_ID`];
-      if (!futId && state.futScrips[id]?.id) {
-        const cached = state.futScrips[id];
-        const expiryDate = cached.expiry ? new Date(cached.expiry).getTime() : 0;
-        if (expiryDate > 0 && expiryDate <= now) {
-          console.log(`[${id}] Contract ${cached.symbol} expired at ${cached.expiry}. Discarding stale ID.`);
-          delete state.futScrips[id];
-          state.lastClosedT[id] = 0;
-        } else {
-          futId = cached.id;
-        }
-      }
+      // 1. Resolve Active Futures Contract Scrip
+      let futScrip = state.futScrips[id];
+      const todayStr = new Date(now).toISOString().slice(0, 10);
 
-      if (!futId) {
-        console.log(`[${id}] Looking up active near-month contract via Dhan scrip master...`);
-        const scripRes = (await dhanRequest({
-          clientId,
-          token,
+      if (!futScrip || (futScrip.expiry && futScrip.expiry < todayStr)) {
+        console.log(`[${id}] Resolving active futures scrip...`);
+        const scripRes = (await dhanCall(creds, {
           action: "scrip",
-          payload: { instrument: id },
-          profile: P,
-        })) as { securityId?: string; symbol?: string; expiry?: string };
+          exchange: P.scripExch,
+          segment: P.futSegment,
+          instrument: P.futInstrument,
+          symbol: P.symbolPrefix,
+        })) as { id: string; symbol: string; expiry: string } | null;
 
-        if (scripRes?.securityId) {
-          futId = scripRes.securityId;
-          state.futScrips[id] = {
-            id: futId,
-            symbol: scripRes.symbol || `${id}-NEAR-FUT`,
-            expiry: scripRes.expiry || "",
-          };
-          console.log(`[${id}] Resolved active contract: ${state.futScrips[id].symbol} (ID: ${futId})`);
+        if (scripRes?.id) {
+          futScrip = scripRes;
+          state.futScrips[id] = scripRes;
+          console.log(`[${id}] Found contract ${futScrip.symbol} (ID: ${futScrip.id})`);
         } else {
-          console.warn(`[${id}] Could not resolve contract ID from scrip master. Skipping.`);
+          console.warn(`[${id}] Could not resolve futures scrip, skipping.`);
           continue;
         }
       }
 
-      // 2. Fetch Candles & Option Chain
+      // 2. Fetch 5M Intraday Candles + Option Chain in Parallel
+      const underlyingScrip =
+        P.chainUnderlying.scrip === "FUT"
+          ? Number(futScrip.id)
+          : P.chainUnderlying.scrip;
+
       const [candleRes, chainRes] = (await Promise.all([
-        dhanRequest({
-          clientId,
-          token,
+        dhanCall(creds, {
           action: "intraday",
-          payload: { securityId: futId, segment: P.futSegment, days: 5 },
-          profile: P,
+          securityId: futScrip.id,
+          exchangeSegment: P.futSegment,
+          instrument: P.futInstrument,
         }),
-        dhanRequest({
-          clientId,
-          token,
+        dhanCall(creds, {
           action: "optionchain",
-          payload: { securityId: futId },
-          profile: P,
+          underlyingScrip,
+          underlyingSeg: P.chainUnderlying.seg,
         }),
-      ])) as [{ candles?: Candle[] }, { chain?: Strike[]; spot?: number }];
+      ])) as [{ candles: Candle[] }, { chain: Strike[]; spot?: number }];
 
-      const candles = candleRes.candles ?? [];
-      const chain = chainRes.chain ?? [];
-      // Prioritize futures traded candle price for accurate futures trade monitoring
-      const ltp = (candles.length > 0 ? candles[candles.length - 1]?.c : null) ?? chainRes.spot ?? null;
+      const candles = candleRes?.candles ?? [];
+      const strikes = chainRes?.chain ?? [];
 
-      if (!candles || candles.length < 2) {
-        console.warn(`[${id}] Insufficient candle data (${candles.length} candles).`);
+      if (!candles || candles.length < 15) {
+        console.warn(`[${id}] Insufficient candle data (${candles.length} bars), skipping.`);
         continue;
       }
 
-      const lastClosed = candles[candles.length - 2];
-      if (!lastClosed) continue;
+      // Prioritize actual futures candle close over cash spot index
+      const ltp =
+        (candles.length > 0 ? candles[candles.length - 1]?.c : null) ??
+        chainRes.spot ??
+        null;
 
-      const hasNewCandle = lastClosed.t !== state.lastClosedT[id];
-
-      // Save market state for frontend consumption
-      if (!state.market) state.market = {};
       state.market[id] = {
         candles,
-        chain,
+        strikes,
         ltp,
-        updatedAt: new Date(now).toISOString(),
+        timestamp: new Date().toISOString(),
       };
 
-      const closed = candles.slice(0, -1);
-      const ev = evaluate(closed, chain, P, now, DEFAULT_FLAGS);
+      const closedCandles = candles.slice(0, -1);
+      if (closedCandles.length < 12) {
+        console.warn(`[${id}] Not enough closed candles, skipping.`);
+        continue;
+      }
+
+      const lastClosed = closedCandles[closedCandles.length - 1]!;
+      const previousClosedT = state.lastClosedT[id] ?? 0;
+      const hasNewCandle = lastClosed.t > previousClosedT;
+
+      console.log(`[${id}] Latest closed bar: ${new Date(lastClosed.t).toISOString()} (LTP: ${ltp})`);
+
+      const ev = evaluate(closedCandles, strikes, P, now, DEFAULT_FLAGS);
 
       // Record 5M Market Tape snapshot
       if (hasNewCandle && ev.analysis) {
@@ -284,21 +271,21 @@ async function main() {
         state.snapshots[id] = state.snapshots[id].slice(0, 150);
       }
 
-      // Notify confirmed reversals standing by
-      if (ev.reversal?.isQualified && ev.reversal.reversalSignal) {
-        const rev = ev.reversal;
-        const lastRevT = state.lastReversalT?.[id] ?? 0;
-        if (lastClosed.t !== lastRevT) {
-          if (!state.lastReversalT) state.lastReversalT = {};
+      // Notify Reversal Radar alert
+      if (ev.reversal?.isQualified && ev.reversal.signal !== "NONE") {
+        const lastRev = state.lastReversalT[id] ?? 0;
+        if (lastClosed.t > lastRev) {
           state.lastReversalT[id] = lastClosed.t;
-          const revDir = rev.reversalSignal === "BUY" ? "🟢 BULLISH" : "🔴 BEARISH";
-          const alertHtml =
-            `<b>⚡ REVERSAL RADAR CONFIRMED</b>\n\n` +
-            `<b>${id}</b> · ${revDir} (${rev.confidenceScore ?? 85}%)\n` +
-            `Type: <i>${rev.patternType}</i>\n` +
-            `LTP: <code>${ltp}</code>\n` +
-            `Driver: ${rev.macroConfluence ? "Institutional Option Confluence" : "Volume & Level Exhaustion"}\n` +
-            `Note: Standing by for candle close trigger.`;
+          const revDir = ev.reversal.signal;
+          const revIcon = revDir === "BULLISH" ? "🟢" : "🔴";
+          const alertHtml = [
+            `⚡ <b>REVERSAL RADAR CONFIRMED (${id})</b>`,
+            `${revIcon} <b>Direction:</b> ${revDir} (${ev.reversal.confidence}% confidence)`,
+            `<b>Trigger:</b> ${ev.reversal.catalyst}`,
+            `<b>Swept Level:</b> ${ev.reversal.sweptLevel} (by ${ev.reversal.sweepDepth.toFixed(1)} pts)`,
+            `<b>Delta / Absorption:</b> ${ev.reversal.volumeProfile}`,
+            `<i>Standing by for candle close trigger or confirmation.</i>`,
+          ].join("\n");
           await notify(alertHtml);
         }
       }
@@ -325,12 +312,12 @@ async function main() {
           const isT1Runner = stepped.autopsy?.includes("Target 1");
           const isTrailing = stepped.autopsy?.toLowerCase().includes("trailing");
           const headline = isT2
-            ? `TARGET 2 ACHIEVED (${id})`
+            ? `TARGET 2 FULL EXTENSION ACHIEVED (${id})`
             : isT1Runner
-              ? `TARGET 1 RUNNER CLOSED (${id})`
-              : isTrailing
-                ? `TRAILING STOP HIT (${id})`
-                : `STOP LOSS HIT (${id})`;
+            ? `T1 ACHIEVED · TRAILING RUNNER CLOSED (${id})`
+            : isTrailing
+            ? `TRAILING STOP LOSS HIT (${id})`
+            : `STOP LOSS HIT (${id})`;
           await notify(fmtTradeAlert(stepped, headline, currentPrice));
         } else {
           if (stepped.sl !== existingTrade.sl || stepped.t1Hit !== existingTrade.t1Hit) {
@@ -340,9 +327,11 @@ async function main() {
         }
       }
 
-      // 4. Trigger Fresh High-Probability Trade Signal
+      // 4. Trigger Fresh High-Probability Trade Signal with Instrument-Prefixed ID
       if (!state.openTrades[id] && hasNewCandle && ev.signal) {
-        const newTrade = openTrade(ev.signal, lastClosed.t);
+        const newTrade = openTrade({ ...ev.signal, instrument: id }, lastClosed.t);
+        newTrade.id = `${id}-${lastClosed.t}-${newTrade.dir}`;
+        newTrade.instrument = id;
         state.openTrades[id] = newTrade;
         await notify(fmtTradeAlert(newTrade, `NEW TRADE SIGNAL: ${newTrade.dir} (${id})`, ltp ?? lastClosed.c));
       }
