@@ -803,14 +803,13 @@ export function evaluate(
       extraBl.push(`Disqualified: Sitting directly inside opposing 1h ${dir === "BUY" ? "Bearish" : "Bullish"} FVG roadblock`);
     }
 
-    // 2. HIGHER TIMEFRAME 1H STRUCTURE GUARD (Kills Gold Trade 2)
-    if (setupType !== "DEFENDED_CALL_WALL_REVERSAL" && setupType !== "DEFENDED_PUT_WALL_REVERSAL" && setupType !== "SESSION_ABSORPTION_REVERSAL") {
-      const oppTrend = dir === "BUY" ? "BEAR" : "BULL";
-      if (trend60 === oppTrend) {
-        disqualified = true;
-        extraBl.push(`Disqualified: Higher timeframe (1h) macro structure is ${trend60}`);
-      }
+       // 2. HIGHER TIMEFRAME 1H STRUCTURE GUARD (Enforced for ALL setups including reversals)
+    const oppTrend = dir === "BUY" ? "BEAR" : "BULL";
+    if (trend60 === oppTrend) {
+      disqualified = true;
+      extraBl.push(`Disqualified: Higher timeframe (1h) macro structure is ${trend60}`);
     }
+
 
     // 3. INTRADAY VWAP INVENTORY GUARD (Kills Gold Trade 2)
     if (anchors.vwap != null && setupType !== "DEFENDED_CALL_WALL_REVERSAL" && setupType !== "DEFENDED_PUT_WALL_REVERSAL" && setupType !== "SESSION_ABSORPTION_REVERSAL") {
