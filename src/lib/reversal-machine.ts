@@ -81,11 +81,11 @@ export function evaluateReversalMachine(
     if (recentLow >= level - zone * 2 && recentLow < level) {
       const sweepDepth = Math.round((level - recentLow) * 10) / 10;
 
-      // STAGE 1: CVD Exhaustion (≥ 50% deceleration in selling delta)
+      // STAGE 1: CVD Exhaustion (≥ 35% deceleration in selling delta)
       const prevDeltaDrop = Math.abs(prev2.d ?? 0) + 1e-6;
       const curDeltaDrop = Math.abs(last.d ?? 0);
       const cvdDecel = Math.max(0, Math.round(((prevDeltaDrop - curDeltaDrop) / prevDeltaDrop) * 100));
-      const hasExhaustion = cvdDecel >= 40 || (last.d ?? 0) > (prev1.d ?? 0);
+      const hasExhaustion = cvdDecel >= 35;
 
       // STAGE 2: Sweep Wick (pierced level and is attempting to hold)
       const hasSweep = recentLow < level && sweepDepth > 0;
@@ -106,7 +106,7 @@ export function evaluateReversalMachine(
       else if (hasExhaustion) stage = "EXHAUSTION";
 
       const confidence = Math.min(96, Math.max(78, 80 + (isReclaimed ? 8 : 0) + (gexRoC >= 20 ? 5 : 0) + (hasAbsorption ? 4 : 0)));
-      const isQualified = stage === "RECLAIMED" && confidence >= 90;
+      const isQualified = stage === "RECLAIMED" && confidence >= 90 && hasExhaustion;
 
       // Minimum target calibration per commodity (Gold ≥ 500, Crude ≥ 70, etc.)
       const minTargetPts = profile.id === "GOLDM" ? 500 : profile.id === "CRUDEOIL" ? 70 : profile.id === "NIFTY" ? 100 : 250;
