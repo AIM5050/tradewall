@@ -1,3 +1,4 @@
+import { calculateStructuralStops, type StopLossChoices } from "./structural-stops";
 import { M5, M15, type Candle, type Strike } from "./sim";
 import { type InstrumentProfile, DEFAULT_PROFILE } from "./instruments";
 import { entriesOpen, istMinutes } from "./session";
@@ -570,6 +571,7 @@ export type Signal = {
   instrument?: string;
   contextAtEntry?: SessionAnchors;
   slBuffer?: number;
+  stops?: StopLossChoices; 
 };
 
 export type SetupType =
@@ -618,6 +620,8 @@ export function buildSignal(
   const t2 = override.t2 != null && (bull ? override.t2 > t1 : override.t2 < t1) ? Math.round(override.t2 * 10) / 10 : Math.round((bull ? Math.max(t1 + risk, a.maxPain > entry ? a.maxPain : entry + risk * 2.5) : Math.min(t1 - risk, a.maxPain < entry ? a.maxPain : entry - risk * 2.5)) * 10) / 10;
   const rrT1 = Math.round((Math.abs(t1 - entry) / risk) * 10) / 10;
   const rrT2 = Math.round((Math.abs(t2 - entry) / risk) * 10) / 10;
+  // Section 9: 3-Tier Structural Stop Loss Engine
+  const stops = calculateStructuralStops(dir, entry, swings.map(() => ({}) as unknown as Candle), swings, [], fvgs, DEFAULT_PROFILE, t1, t2, override.stopAnchor);
 
   return {
     id: `${Date.now()}-${dir}`,
