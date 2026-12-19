@@ -2,6 +2,7 @@ import { M5, M15, type Candle, type Strike } from "./sim";
 import { type InstrumentProfile, DEFAULT_PROFILE } from "./instruments";
 import { entriesOpen, istMinutes } from "./session";
 import { type EngineFlags, DEFAULT_FLAGS } from "./instrument-row";
+import { evaluateCrudeTimeRules, type CrudeTimeState } from "./crude-time-rules";
 import { findChartPatterns, type ChartPattern } from "./patterns";
 import { computeVolumeProfile } from "./volume-profile";
 import { detectGlobalSessions, type GlobalSessions } from "./session-liquidity";
@@ -700,7 +701,10 @@ export function evaluate(
 
   // Session window check
   const minNow = istMinutes(now);
-  const inPrimeWindow = !flags.sessionWindows || !P.primeWindows || !P.primeWindows.length
+    // Section 14: Custom Fixed-Time Market Rules (strictly for MCX Crude Oil)
+  const crudeTime: CrudeTimeState | null =
+    P.id === "CRUDEOIL" ? evaluateCrudeTimeRules(closed, now) : null;
+const inPrimeWindow = !flags.sessionWindows || !P.primeWindows || !P.primeWindows.length
     ? true
     : P.primeWindows.some(([s, e]) => minNow >= s && minNow <= e);
 
@@ -809,6 +813,21 @@ export function evaluate(
       disqualified = true;
       extraBl.push(`Disqualified: Higher timeframe (1h) macro structure is ${trend60}`);
     }
+      // Section 14 Crude Oil Exclusion & Bias Guards
+      if (crudeTime) {
+        if (crudeTime.inExclusionWindow) {
+          extraBl.push(`Disqualified: ${crudeTime.exclusionReason}`);
+        }
+        if (crudeTime.bias !== "NEUTRAL") {
+          const expectedDir = crudeTime.bias === "BULL" ? "BUY" : "SELL";
+          if (dir === expectedDir) {
+            extraEv.push(`Aligned with Crude ${crudeTime.activeReference?.timeStr} break (${crudeTime.bias} bias)`);
+            scoreBonus += 10;
+          } else {
+            extraBl.push(`Disqualified: Fights Crude ${crudeTime.activeReference?.timeStr} bias (${crudeTime.bias})`);
+          }
+        }
+      }
 
 
     // 3. INTRADAY VWAP INVENTORY GUARD (Kills Gold Trade 2)
@@ -1063,6 +1082,7 @@ export function evaluate(
     profile: P,
     sessions,
     reversal,
+    crudeTime,
   };
 }
 export type Evaluation = ReturnType<typeof evaluate>;
