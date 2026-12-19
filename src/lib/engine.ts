@@ -821,9 +821,9 @@ const inPrimeWindow = !flags.sessionWindows || !P.primeWindows || !P.primeWindow
         if (crudeTime.bias !== "NEUTRAL") {
           const expectedDir = crudeTime.bias === "BULL" ? "BUY" : "SELL";
           if (dir === expectedDir) {
-            extraEv.push(`Aligned with Crude ${crudeTime.activeReference?.timeStr} break (${crudeTime.bias} bias)`);
-            scoreBonus += 10;
-          } else {
+  extraEv.push(`Aligned with Crude ${crudeTime.activeReference?.timeStr} break (${crudeTime.bias} bias)`);
+  adjusted += 10;
+}else {
             extraBl.push(`Disqualified: Fights Crude ${crudeTime.activeReference?.timeStr} bias (${crudeTime.bias})`);
           }
         }
