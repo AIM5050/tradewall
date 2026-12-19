@@ -124,8 +124,8 @@ export function PriceChart({
   }
 
   // Include Crude Time reference box levels
-  if (showCrudeBoxes && ev.crudeTime?.activeBox) {
-    levels.push(ev.crudeTime.activeBox.high, ev.crudeTime.activeBox.low);
+  if (showCrudeBoxes && ev.crudeTime?.activeReference) {
+    levels.push(ev.crudeTime.activeReference.high, ev.crudeTime.activeReference.low);
   }
 
   // Include Rotation boundaries
@@ -147,31 +147,31 @@ export function PriceChart({
   const x = (i: number) => i * bw + bw / 2;
   const y = (p: number) => 10 + ((hi - p) / (hi - lo)) * (PH - 20);
   const cvd = ev.cvd.slice(-view.length);
-  const cl = Math.min(...cvd),
-    ch = Math.max(...cvd);
+  const cl = Math.min(...cvd);
+  const ch = Math.max(...cvd);
   const cy = (v: number) => PH + 10 + ((ch - v) / Math.max(1, ch - cl)) * (CH - 20);
   const t0 = view[0]!.t;
-  const xt = (t: number) => Math.max(0, ((t - t0) / 300000) * bw);
+  const xt = (t: number) => Math.max(0, ((t - t0) / (view[view.length - 1]!.t - t0)) * (W - PAD));
 
-  // Collect all indicator and session price levels
+  // Collect all potential price levels
   const rawLevels: LevelItem[] = [
-    { id: "cw", price: ev.analysis.callWall, label: "CW", cls: "stroke-bear", priority: 10 },
-    { id: "pw", price: ev.analysis.putWall, label: "PW", cls: "stroke-bull", priority: 10 },
-    { id: "mp", price: ev.analysis.maxPain, label: "MP", cls: "stroke-warn", dash: "4 4", priority: 8 },
+    { id: "cw", price: ev.analysis.callWall, label: "CALL WALL", cls: "stroke-bear", dash: "2 2", priority: 10 },
+    { id: "pw", price: ev.analysis.putWall, label: "PUT WALL", cls: "stroke-bull", dash: "2 2", priority: 10 },
+    { id: "mp", price: ev.analysis.maxPain, label: "MAX PAIN", cls: "stroke-warn", dash: "4 4", priority: 8 },
   ];
 
   if (trade) {
     rawLevels.push(
-      { id: "en", price: trade.entry, label: "EN", cls: "stroke-primary", dash: "2 2", priority: 20 },
-      { id: "sl", price: trade.sl, label: "SL", cls: "stroke-bear", dash: "6 3", priority: 20 },
-      { id: "t1", price: trade.t1, label: "T1", cls: "stroke-bull", dash: "6 3", priority: 20 },
-      { id: "t2", price: trade.t2, label: "T2", cls: "stroke-bull", dash: "2 4", priority: 20 }
+      { id: "entry", price: trade.entry, label: "ENTRY", cls: "stroke-primary", priority: 20 },
+      { id: "sl", price: trade.sl, label: "STOP", cls: "stroke-bear", priority: 20 },
+      { id: "t1", price: trade.t1, label: "TARGET 1", cls: "stroke-bull", priority: 20 },
+      { id: "t2", price: trade.t2, label: "TARGET 2", cls: "stroke-bull", priority: 20 }
     );
   }
 
   // Section 14: Crude Oil Reference Box Levels
-  if (showCrudeBoxes && ev.crudeTime?.activeBox) {
-    const box = ev.crudeTime.activeBox;
+  if (showCrudeBoxes && ev.crudeTime?.activeReference) {
+    const box = ev.crudeTime.activeReference;
     const boxCls =
       ev.crudeTime.bias === "BULL"
         ? "stroke-emerald-400"
@@ -179,8 +179,8 @@ export function PriceChart({
         ? "stroke-rose-400"
         : "stroke-amber-400";
     rawLevels.push(
-      { id: `crude-h-${box.high}`, price: box.high, label: `${box.timeLabel} H`, cls: boxCls, dash: "4 2", priority: 12 },
-      { id: `crude-l-${box.low}`, price: box.low, label: `${box.timeLabel} L`, cls: boxCls, dash: "4 2", priority: 12 }
+      { id: `crude-h-${box.high}`, price: box.high, label: `${box.timeStr} H`, cls: boxCls, dash: "4 2", priority: 12 },
+      { id: `crude-l-${box.low}`, price: box.low, label: `${box.timeStr} L`, cls: boxCls, dash: "4 2", priority: 12 }
     );
   }
 
@@ -256,7 +256,7 @@ export function PriceChart({
               Active: <b className="text-foreground">{ev.sessions.activeSession}</b>
             </span>
           )}
-          {ev.crudeTime?.activeBox && (
+          {ev.crudeTime?.activeReference && (
             <span
               className={cn(
                 "rounded px-1.5 py-0.5 text-[10px] font-bold uppercase",
@@ -267,13 +267,13 @@ export function PriceChart({
                   : "bg-warn/20 text-warn"
               )}
             >
-              Crude: {ev.crudeTime.activeBox.timeLabel} ({ev.crudeTime.bias})
+              Crude: {ev.crudeTime.activeReference.timeStr} ({ev.crudeTime.bias})
             </span>
           )}
         </div>
 
         <div className="flex items-center gap-2">
-          {ev.crudeTime?.activeBox && (
+          {ev.crudeTime?.activeReference && (
             <button
               onClick={() => setShowCrudeBoxes((v) => !v)}
               className={cn(
@@ -315,13 +315,13 @@ export function PriceChart({
         ))}
 
         {/* Section 14: Crude Oil Reference Box Shading */}
-        {showCrudeBoxes && ev.crudeTime?.activeBox && (
+        {showCrudeBoxes && ev.crudeTime?.activeReference && (
           <g opacity={0.12}>
             <rect
               x={0}
-              y={y(ev.crudeTime.activeBox.high)}
+              y={y(ev.crudeTime.activeReference.high)}
               width={W - PAD}
-              height={Math.max(2, y(ev.crudeTime.activeBox.low) - y(ev.crudeTime.activeBox.high))}
+              height={Math.max(2, y(ev.crudeTime.activeReference.low) - y(ev.crudeTime.activeReference.high))}
               className={
                 ev.crudeTime.bias === "BULL"
                   ? "fill-bull"
@@ -357,7 +357,7 @@ export function PriceChart({
               y={y(f.high)}
               width={Math.max(4, x2 - x1)}
               height={Math.max(2, y(f.low) - y(f.high))}
-              className={f.kind === "BULLISH" ? "fill-bull/10" : "fill-bear/10"}
+              className={f.kind === "BULL" ? "fill-bull/10" : "fill-bear/10"}
             />
           );
         })}
