@@ -7,6 +7,7 @@ import { findChartPatterns, type ChartPattern } from "./patterns";
 import { computeVolumeProfile } from "./volume-profile";
 import { detectGlobalSessions, type GlobalSessions } from "./session-liquidity";
 import { evaluateReversalMachine, type ReversalState } from "./reversal-machine";
+import { evaluateRotationFilter, type RotationState } from "./rotation-filter";
 
 export const WALL_ZONE = 20;
 export const SL_BUFFER = 2;
@@ -492,7 +493,6 @@ export function locationFilter(price: number, a: Pick<ChainAnalysis, "callWall" 
 export type Swing = { i: number; t: number; price: number; kind: "H" | "L" };
 export type StructEvent = { i: number; t: number; type: "CHoCH" | "BOS"; dir: "BULL" | "BEAR"; level: number; price: number };
 export type StructureEvent = StructEvent;
-
 export function marketStructure(candles: Candle[]): { swings: Swing[]; events: StructEvent[]; trend: "BULL" | "BEAR" | "CHOP" } {
   const swings: Swing[] = [];
   for (let i = 2; i < candles.length - 2; i++) {
@@ -701,10 +701,15 @@ export function evaluate(
 
   // Session window check
   const minNow = istMinutes(now);
-    // Section 14: Custom Fixed-Time Market Rules (strictly for MCX Crude Oil)
+
+  // Section 14: Custom Fixed-Time Market Rules (strictly for MCX Crude Oil)
   const crudeTime: CrudeTimeState | null =
     P.id === "CRUDEOIL" ? evaluateCrudeTimeRules(closed, now) : null;
-const inPrimeWindow = !flags.sessionWindows || !P.primeWindows || !P.primeWindows.length
+
+  // Section 7: Consolidation and Directional Efficiency Rotation Filter
+  const rotation: RotationState = evaluateRotationFilter(closed, { vwap: anchors.vwap, poc: anchors.poc }, P);
+
+  const inPrimeWindow = !flags.sessionWindows || !P.primeWindows || !P.primeWindows.length
     ? true
     : P.primeWindows.some(([s, e]) => minNow >= s && minNow <= e);
 
@@ -801,34 +806,47 @@ const inPrimeWindow = !flags.sessionWindows || !P.primeWindows || !P.primeWindow
     const extraBl: string[] = [];
     let disqualified = false;
 
+    // Section 7: Directional Efficiency & Rotation Filter Guard
+    if (
+      rotation.isRotating &&
+      rotation.inMiddleOfRange &&
+      setupType !== "CALL_WALL_SQUEEZE_BREAKOUT" &&
+      setupType !== "PUT_WALL_BREAKDOWN"
+    ) {
+      disqualified = true;
+      extraBl.push(
+        `Disqualified: Market in ${rotation.classification.replaceAll("_", " ")} (${Math.round(rotation.efficiency * 100)}% efficiency) — price in middle 40% of range [${rotation.rangeLow} - ${rotation.rangeHigh}]`
+      );
+    }
+
     // 1. OPPOSING 1H FVG ROADBLOCK GUARD (Kills Gold Trade 1)
     if (htf.bl.some((b) => b.includes("Inside opposing 1h"))) {
       disqualified = true;
       extraBl.push(`Disqualified: Sitting directly inside opposing 1h ${dir === "BUY" ? "Bearish" : "Bullish"} FVG roadblock`);
     }
 
-       // 2. HIGHER TIMEFRAME 1H STRUCTURE GUARD (Enforced for ALL setups including reversals)
+    // 2. HIGHER TIMEFRAME 1H STRUCTURE GUARD (Enforced for ALL setups including reversals)
     const oppTrend = dir === "BUY" ? "BEAR" : "BULL";
     if (trend60 === oppTrend) {
       disqualified = true;
       extraBl.push(`Disqualified: Higher timeframe (1h) macro structure is ${trend60}`);
     }
-      // Section 14 Crude Oil Exclusion & Bias Guards
-      if (crudeTime) {
-        if (crudeTime.inExclusionWindow) {
-          extraBl.push(`Disqualified: ${crudeTime.exclusionReason}`);
-        }
-        if (crudeTime.bias !== "NEUTRAL") {
-          const expectedDir = crudeTime.bias === "BULL" ? "BUY" : "SELL";
-          if (dir === expectedDir) {
-  extraEv.push(`Aligned with Crude ${crudeTime.activeReference?.timeStr} break (${crudeTime.bias} bias)`);
-  adjusted += 10;
-}else {
-            extraBl.push(`Disqualified: Fights Crude ${crudeTime.activeReference?.timeStr} bias (${crudeTime.bias})`);
-          }
+
+    // Section 14 Crude Oil Exclusion & Bias Guards
+    if (crudeTime) {
+      if (crudeTime.inExclusionWindow) {
+        extraBl.push(`Disqualified: ${crudeTime.exclusionReason}`);
+      }
+      if (crudeTime.bias !== "NEUTRAL") {
+        const expectedDir = crudeTime.bias === "BULL" ? "BUY" : "SELL";
+        if (dir === expectedDir) {
+          extraEv.push(`Aligned with Crude ${crudeTime.activeReference?.timeStr} break (${crudeTime.bias} bias)`);
+          adjusted += 10;
+        } else {
+          extraBl.push(`Disqualified: Fights Crude ${crudeTime.activeReference?.timeStr} bias (${crudeTime.bias})`);
         }
       }
-
+    }
 
     // 3. INTRADAY VWAP INVENTORY GUARD (Kills Gold Trade 2)
     if (anchors.vwap != null && setupType !== "DEFENDED_CALL_WALL_REVERSAL" && setupType !== "DEFENDED_PUT_WALL_REVERSAL" && setupType !== "SESSION_ABSORPTION_REVERSAL") {
@@ -952,7 +970,6 @@ const inPrimeWindow = !flags.sessionWindows || !P.primeWindows || !P.primeWindow
   const directionEvent = recentEvents.at(-1);
   if (loc.inside.length && directionEvent) {
     const dir = directionEvent.dir === "BULL" ? "BUY" : "SELL";
-    // Checks both standard FVGs and Inversion FVGs (IFVGs)
     const matchingFvg = loc.inside.find((f) => fvgSupportsDir(f, dir));
     if (matchingFvg) {
       const cvdAligned = dir === "BUY" ? callDelta : bearDelta;
@@ -966,7 +983,6 @@ const inPrimeWindow = !flags.sessionWindows || !P.primeWindows || !P.primeWindow
 
   if (directionEvent && loc.ok && !bullBreakout && !bearBreakdown && !bullRetest && !bearRetest && !callRejection && !putRejection) {
     const dir = directionEvent.dir === "BULL" ? "BUY" : "SELL";
-    // Ensure we do NOT enter a continuation trade directly into an opposing unmitigated FVG roadblock
     const opposingFvg = loc.inside.find((f) => !f.inverted && (dir === "BUY" ? f.kind === "BEAR" : f.kind === "BULL"));
     if (!opposingFvg) {
       addCandidate("STRUCTURE_CONTINUATION", dir, 12 + 20 + 15 + (volumeExpansion ? 10 : 0) + (oiSupports(dir) ? 10 : 0) + advisory(dir) + wallDataBonus,
@@ -975,7 +991,6 @@ const inPrimeWindow = !flags.sessionWindows || !P.primeWindows || !P.primeWindow
   }
 
   // PATTERN_FIB_BREAKOUT: a 5m pattern whose fresh close broke its 61.8% retracement.
-  // SL = 38.2% level (or nearest structural pivot if that is tighter and still beyond entry); T2 = 200% extension.
   for (const p of patterns.filter((x) => x.tf === "5m" && x.status === "CONFIRMED")) {
     const dir = p.dir;
     const htfPattern = patterns.find((x) => x.tf === "15m" && x.dir === dir);
@@ -1005,7 +1020,6 @@ const inPrimeWindow = !flags.sessionWindows || !P.primeWindows || !P.primeWindow
       []
     );
   }
-
   candidates.sort((a, b) => b.score - a.score);
   const bestCandidate = candidates.find((candidate) => candidate.qualifies && candidate.score >= 70);
   let signal: Signal | null = null;
@@ -1083,6 +1097,7 @@ const inPrimeWindow = !flags.sessionWindows || !P.primeWindows || !P.primeWindow
     sessions,
     reversal,
     crudeTime,
+    rotation,
   };
 }
 export type Evaluation = ReturnType<typeof evaluate>;
@@ -1163,7 +1178,6 @@ export function stepTrade(tr: Trade, c: Candle, ctx: { fvgs: FVG[]; cvdSlope: nu
       : "Trailing SL hit";
     return closeTrade(next, next.sl, c.t, slReason);
   }
-
 
   // 2. Full Target 2 achieved
   if ((bull && c.h >= next.t2) || (!bull && c.l <= next.t2)) {
@@ -1437,3 +1451,4 @@ export function deskPulse(ev: Evaluation): DeskPulse {
 
   return { tone, state, tactics, ...(context ? { context } : {}) };
 }
+
