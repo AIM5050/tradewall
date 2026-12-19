@@ -48,30 +48,30 @@ function relaxLabels(groups: LevelGroup[], minY: number, maxY: number, minGap = 
   for (let i = 1; i < sorted.length; i++) {
     const prev = sorted[i - 1]!;
     const curr = sorted[i]!;
-    if (curr.adjustedY < prev.adjustedY + minGap) {
+    if (curr.adjustedY - prev.adjustedY < minGap) {
       curr.adjustedY = prev.adjustedY + minGap;
     }
   }
 
-  // Backward pass: clamp to bottom boundary and nudge upward if needed
+  // Backward pass: clamp within boundaries and push upward if needed
   if (sorted[sorted.length - 1]!.adjustedY > maxY) {
     sorted[sorted.length - 1]!.adjustedY = maxY;
     for (let i = sorted.length - 2; i >= 0; i--) {
       const next = sorted[i + 1]!;
       const curr = sorted[i]!;
-      if (curr.adjustedY > next.adjustedY - minGap) {
+      if (next.adjustedY - curr.adjustedY < minGap) {
         curr.adjustedY = next.adjustedY - minGap;
       }
     }
   }
 
-  // Clamp to top boundary
+  // Ensure top boundary
   if (sorted[0]!.adjustedY < minY) {
     sorted[0]!.adjustedY = minY;
     for (let i = 1; i < sorted.length; i++) {
       const prev = sorted[i - 1]!;
       const curr = sorted[i]!;
-      if (curr.adjustedY < prev.adjustedY + minGap) {
+      if (curr.adjustedY - prev.adjustedY < minGap) {
         curr.adjustedY = prev.adjustedY + minGap;
       }
     }
@@ -79,8 +79,6 @@ function relaxLabels(groups: LevelGroup[], minY: number, maxY: number, minGap = 
 
   return sorted;
 }
-
-const W = 1000, PH = 330, CH = 90, PAD = 125;
 
 export function PriceChart({
   candles,
@@ -92,28 +90,47 @@ export function PriceChart({
   trade: Trade | null;
 }) {
   const [showSessions, setShowSessions] = useState(true);
+  const [showCrudeBoxes, setShowCrudeBoxes] = useState(true);
 
-  const view = candles.slice(-72);
-  if (!view.length || !ev) {
+  if (!candles || candles.length === 0 || !ev) {
     return (
-      <div className="h-[440px] grid place-items-center text-muted-foreground text-sm font-mono">
-        Waiting for candles…
+      <div className="flex h-96 items-center justify-center font-mono text-sm text-muted-foreground">
+        Loading 5m candle chart...
       </div>
     );
   }
 
-  const offset = candles.length - view.length;
-  const levels = [ev.analysis.callWall, ev.analysis.putWall, ev.analysis.maxPain];
-  if (trade) levels.push(trade.sl, trade.t1, trade.t2);
+  const view = candles.slice(-48);
+  const W = 900;
+  const H = 400;
+  const CH = 70;
+  const PH = H - CH;
+  const PAD = 135;
 
-  // Proximity-clamped session levels (only the closest unmitigated levels)
+  const levels = [
+    ev.analysis.callWall,
+    ev.analysis.putWall,
+    ev.analysis.maxPain,
+    ...(trade ? [trade.entry, trade.sl, trade.t1, trade.t2] : []),
+  ];
+
   if (showSessions && ev.sessions) {
-    if (ev.sessions.asian.high) levels.push(ev.sessions.asian.high);
-    if (ev.sessions.asian.low) levels.push(ev.sessions.asian.low);
-    if (ev.sessions.london.high) levels.push(ev.sessions.london.high);
-    if (ev.sessions.london.low) levels.push(ev.sessions.london.low);
+    if (ev.sessions.asian.high != null) levels.push(ev.sessions.asian.high);
+    if (ev.sessions.asian.low != null) levels.push(ev.sessions.asian.low);
+    if (ev.sessions.london.high != null) levels.push(ev.sessions.london.high);
+    if (ev.sessions.london.low != null) levels.push(ev.sessions.london.low);
     for (const h of ev.sessions.chartLevels?.nearestHighs ?? []) levels.push(h.price);
     for (const l of ev.sessions.chartLevels?.nearestLows ?? []) levels.push(l.price);
+  }
+
+  // Include Crude Time reference box levels
+  if (showCrudeBoxes && ev.crudeTime?.activeBox) {
+    levels.push(ev.crudeTime.activeBox.high, ev.crudeTime.activeBox.low);
+  }
+
+  // Include Rotation boundaries
+  if (ev.rotation?.isRotating) {
+    levels.push(ev.rotation.rangeHigh, ev.rotation.rangeLow);
   }
 
   let lo = Math.min(...view.map((c) => c.l));
@@ -152,6 +169,29 @@ export function PriceChart({
     );
   }
 
+  // Section 14: Crude Oil Reference Box Levels
+  if (showCrudeBoxes && ev.crudeTime?.activeBox) {
+    const box = ev.crudeTime.activeBox;
+    const boxCls =
+      ev.crudeTime.bias === "BULL"
+        ? "stroke-emerald-400"
+        : ev.crudeTime.bias === "BEAR"
+        ? "stroke-rose-400"
+        : "stroke-amber-400";
+    rawLevels.push(
+      { id: `crude-h-${box.high}`, price: box.high, label: `${box.timeLabel} H`, cls: boxCls, dash: "4 2", priority: 12 },
+      { id: `crude-l-${box.low}`, price: box.low, label: `${box.timeLabel} L`, cls: boxCls, dash: "4 2", priority: 12 }
+    );
+  }
+
+  // Section 7: Rotation consolidation boundaries
+  if (ev.rotation?.isRotating) {
+    rawLevels.push(
+      { id: "rot-h", price: ev.rotation.rangeHigh, label: "ROT HIGH", cls: "stroke-purple-400", dash: "3 3", priority: 7 },
+      { id: "rot-l", price: ev.rotation.rangeLow, label: "ROT LOW", cls: "stroke-purple-400", dash: "3 3", priority: 7 }
+    );
+  }
+
   if (showSessions && ev.sessions) {
     if (ev.sessions.asian.high != null) {
       rawLevels.push({ id: "asian-h", price: ev.sessions.asian.high, label: "ASIAN H", cls: "stroke-purple-400", dash: "3 3", priority: 6 });
@@ -184,31 +224,31 @@ export function PriceChart({
       existing.items.push(lvl);
       if (lvl.priority > (existing.items[0]?.priority ?? 0)) {
         existing.primaryCls = lvl.cls;
-        existing.dash = lvl.dash;
+        if (lvl.dash !== undefined) existing.dash = lvl.dash;
       }
     } else {
       const targetY = y(lvl.price);
-      initialGroups.push({
+      const grp: LevelGroup = {
         id: lvl.id,
         price: lvl.price,
         items: [lvl],
         targetY,
         adjustedY: targetY,
         primaryCls: lvl.cls,
-        dash: lvl.dash,
-      });
+      };
+      if (lvl.dash !== undefined) grp.dash = lvl.dash;
+      initialGroups.push(grp);
     }
   }
 
   // Relax vertical positions to eliminate overlapping labels
   const levelGroups = relaxLabels(initialGroups, 16, PH - 14, 16);
-
   const ticks = Array.from({ length: 6 }, (_, i) => lo + ((hi - lo) * i) / 5);
 
   return (
     <div className="space-y-2">
-      {/* Chart Toolbar with Session Toggle */}
-      <div className="flex items-center justify-between pb-2 border-b border-border/50 font-mono text-xs">
+      {/* Chart Toolbar */}
+      <div className="flex flex-wrap items-center justify-between pb-2 border-b border-border/50 font-mono text-xs gap-2">
         <div className="flex items-center gap-2">
           <span className="font-bold text-foreground">5M CANDLESTICK & CVD</span>
           {ev.sessions && (
@@ -216,248 +256,225 @@ export function PriceChart({
               Active: <b className="text-foreground">{ev.sessions.activeSession}</b>
             </span>
           )}
+          {ev.crudeTime?.activeBox && (
+            <span
+              className={cn(
+                "rounded px-1.5 py-0.5 text-[10px] font-bold uppercase",
+                ev.crudeTime.bias === "BULL"
+                  ? "bg-bull/20 text-bull"
+                  : ev.crudeTime.bias === "BEAR"
+                  ? "bg-bear/20 text-bear"
+                  : "bg-warn/20 text-warn"
+              )}
+            >
+              Crude: {ev.crudeTime.activeBox.timeLabel} ({ev.crudeTime.bias})
+            </span>
+          )}
         </div>
 
         <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setShowSessions(!showSessions)}
-            className={cn(
-              "flex items-center gap-1.5 rounded px-2 py-0.5 text-[10px] font-bold transition border",
-              showSessions
-                ? "bg-primary/20 text-primary border-primary/40 shadow-sm"
-                : "bg-muted text-muted-foreground border-border hover:text-foreground"
-            )}
-          >
-            <span>Sessions H/L</span>
-            <span
+          {ev.crudeTime?.activeBox && (
+            <button
+              onClick={() => setShowCrudeBoxes((v) => !v)}
               className={cn(
-                "inline-block w-1.5 h-1.5 rounded-full",
-                showSessions ? "bg-primary" : "bg-muted-foreground"
+                "rounded px-2 py-0.5 text-[11px] font-semibold transition border",
+                showCrudeBoxes
+                  ? "bg-primary/20 text-primary border-primary/40"
+                  : "text-muted-foreground border-border hover:text-foreground"
               )}
-            />
-          </button>
+            >
+              Time Boxes: {showCrudeBoxes ? "ON" : "OFF"}
+            </button>
+          )}
+
+          {ev.sessions && (
+            <button
+              onClick={() => setShowSessions((v) => !v)}
+              className={cn(
+                "rounded px-2 py-0.5 text-[11px] font-semibold transition border",
+                showSessions
+                  ? "bg-primary/20 text-primary border-primary/40"
+                  : "text-muted-foreground border-border hover:text-foreground"
+              )}
+            >
+              Session H/L: {showSessions ? "ON" : "OFF"}
+            </button>
+          )}
         </div>
       </div>
 
-      <svg viewBox={`0 0 ${W} ${PH + CH}`} className="w-full h-auto select-none">
+      <svg viewBox={`0 0 ${W} ${H}`} className="w-full h-auto font-mono text-[10px] select-none">
+        {/* Background Grid */}
         {ticks.map((t) => (
-          <line
-            key={t}
-            x1={0}
-            x2={W - PAD}
-            y1={y(t)}
-            y2={y(t)}
-            className="stroke-border"
-            strokeWidth={0.5}
-          />
+          <g key={t}>
+            <line x1={0} y1={y(t)} x2={W - PAD} y2={y(t)} stroke="currentColor" strokeOpacity={0.06} />
+            <text x={W - PAD + 8} y={y(t) + 3} fill="currentColor" fillOpacity={0.4} textAnchor="start">
+              {Math.round(t)}
+            </text>
+          </g>
         ))}
 
-        {ev.fvgs.map((f) => (
-          <rect
-            key={f.t + f.kind}
-            x={xt(f.t)}
-            width={W - PAD - xt(f.t)}
-            y={y(f.high)}
-            height={Math.max(1, y(f.low) - y(f.high))}
-            className={f.kind === "BULL" ? "fill-bull/15" : "fill-bear/15"}
-          />
-        ))}
+        {/* Section 14: Crude Oil Reference Box Shading */}
+        {showCrudeBoxes && ev.crudeTime?.activeBox && (
+          <g opacity={0.12}>
+            <rect
+              x={0}
+              y={y(ev.crudeTime.activeBox.high)}
+              width={W - PAD}
+              height={Math.max(2, y(ev.crudeTime.activeBox.low) - y(ev.crudeTime.activeBox.high))}
+              className={
+                ev.crudeTime.bias === "BULL"
+                  ? "fill-bull"
+                  : ev.crudeTime.bias === "BEAR"
+                  ? "fill-bear"
+                  : "fill-warn"
+              }
+            />
+          </g>
+        )}
 
-        {[ev.analysis.callWall, ev.analysis.putWall].map((w) => (
-          <rect
-            key={"z" + w}
-            x={0}
-            width={W - PAD}
-            y={y(w + 20)}
-            height={y(w - 20) - y(w + 20)}
-            className="fill-warn/5"
-          />
-        ))}
+        {/* Section 7: Rotation Middle 40% Chop Zone Shading */}
+        {ev.rotation?.isRotating && (
+          <g opacity={0.06}>
+            <rect
+              x={0}
+              y={y(ev.rotation.rangeHigh - ev.rotation.rangeWidth * 0.3)}
+              width={W - PAD}
+              height={Math.max(2, y(ev.rotation.rangeLow + ev.rotation.rangeWidth * 0.3) - y(ev.rotation.rangeHigh - ev.rotation.rangeWidth * 0.3))}
+              className="fill-warn"
+            />
+          </g>
+        )}
 
-        {/* Separator between chart area and label rail */}
-        <line
-          x1={W - PAD}
-          x2={W - PAD}
-          y1={0}
-          y2={PH}
-          className="stroke-border/60"
-          strokeWidth={0.8}
-        />
-
-        {/* Uncluttered Price Level Lines, Leader Elbows, and Badges */}
-        {levelGroups.map((group) => {
-          const textContent =
-            group.items.map((it) => it.label).join(" · ") + " " + Math.round(group.price);
-          const badgeWidth = Math.min(PAD - 12, Math.max(52, textContent.length * 5.8 + 10));
-          const badgeX = W - PAD + 8;
-          const isShifted = Math.abs(group.adjustedY - group.targetY) > 2;
-
+        {/* 15m FVGs */}
+        {ev.fvgs.map((f, i) => {
+          const x1 = xt(f.t);
+          const x2 = W - PAD;
           return (
-            <g key={group.id + group.price}>
-              {/* Horizontal price level line across candles */}
-              <line
-                x1={0}
-                x2={W - PAD}
-                y1={group.targetY}
-                y2={group.targetY}
-                className={group.primaryCls}
-                strokeWidth={1.2}
-                strokeDasharray={group.dash}
-              />
-
-              {/* Leader connector if label was adjusted to prevent collision */}
-              {isShifted ? (
-                <path
-                  d={`M ${W - PAD} ${group.targetY} L ${W - PAD + 5} ${group.adjustedY} L ${badgeX} ${group.adjustedY}`}
-                  fill="none"
-                  className={cn(group.primaryCls, "opacity-50")}
-                  strokeWidth={0.9}
-                  strokeDasharray="2 2"
-                />
-              ) : (
-                <line
-                  x1={W - PAD}
-                  x2={badgeX}
-                  y1={group.targetY}
-                  y2={group.targetY}
-                  className={cn(group.primaryCls, "opacity-40")}
-                  strokeWidth={0.9}
-                />
-              )}
-
-              {/* Label Pill Badge */}
-              <rect
-                x={badgeX}
-                y={group.adjustedY - 7}
-                width={badgeWidth}
-                height={14}
-                rx={3}
-                className="fill-background/95 stroke-border"
-                strokeWidth={0.8}
-              />
-
-              {/* Grouped / Multi-colored Level Label */}
-              <text
-                x={badgeX + 5}
-                y={group.adjustedY + 3.5}
-                className="font-mono font-bold select-none"
-                style={{ fontSize: 9 }}
-              >
-                {group.items.map((it, idx) => (
-                  <tspan
-                    key={it.id}
-                    className={cn(FILL[it.cls] ?? "fill-foreground")}
-                  >
-                    {idx > 0 && <tspan className="fill-muted-foreground/60 font-normal"> · </tspan>}
-                    {it.label}
-                  </tspan>
-                ))}
-                <tspan className="fill-muted-foreground font-normal">
-                  {" "}{Math.round(group.price)}
-                </tspan>
-              </text>
-            </g>
+            <rect
+              key={i}
+              x={x1}
+              y={y(f.high)}
+              width={Math.max(4, x2 - x1)}
+              height={Math.max(2, y(f.low) - y(f.high))}
+              className={f.kind === "BULLISH" ? "fill-bull/10" : "fill-bear/10"}
+            />
           );
         })}
+
+        {/* Horizontal Level Lines & Connecting Leaders */}
+        {levelGroups.map((grp) => (
+          <g key={grp.id}>
+            {/* Horizontal level line across the candle body */}
+            <line
+              x1={0}
+              y1={grp.targetY}
+              x2={W - PAD}
+              y2={grp.targetY}
+              className={grp.primaryCls}
+              strokeWidth={1.5}
+              strokeDasharray={grp.dash}
+              strokeOpacity={0.85}
+            />
+
+            {/* Dashed diagonal leader line connecting level line to relaxed pill badge */}
+            {Math.abs(grp.adjustedY - grp.targetY) > 1 && (
+              <line
+                x1={W - PAD}
+                y1={grp.targetY}
+                x2={W - PAD + 8}
+                y2={grp.adjustedY}
+                className={grp.primaryCls}
+                strokeWidth={1}
+                strokeDasharray="2 2"
+                strokeOpacity={0.6}
+              />
+            )}
+
+            {/* Label Pill Badge on Right Rail */}
+            <g transform={`translate(${W - PAD + 10}, ${grp.adjustedY})`}>
+              <rect
+                x={0}
+                y={-8}
+                width={PAD - 15}
+                height={16}
+                rx={3}
+                fill="#0b0f17"
+                stroke="currentColor"
+                strokeOpacity={0.25}
+                strokeWidth={1}
+              />
+              <circle
+                cx={7}
+                cy={0}
+                r={2.5}
+                className={FILL[grp.primaryCls] ?? "fill-primary"}
+              />
+              <text x={14} y={3.5} fill="#ffffff" fontWeight="bold" fontSize="9.5">
+                {grp.items.map((i) => i.label).join("/")}
+              </text>
+              <text x={PAD - 20} y={3.5} fill="#ffffff" fillOpacity={0.8} textAnchor="end" fontSize="9">
+                {Math.round(grp.price)}
+              </text>
+            </g>
+          </g>
+        ))}
 
         {/* Candlesticks */}
         {view.map((c, i) => {
-          const up = c.c >= c.o;
+          const bull = c.c >= c.o;
+          const cx = x(i);
+          const cy1 = y(c.h);
+          const cy2 = y(c.l);
+          const top = y(Math.max(c.o, c.c));
+          const bot = y(Math.min(c.o, c.c));
           return (
             <g key={c.t}>
               <line
-                x1={x(i)}
-                x2={x(i)}
-                y1={y(c.h)}
-                y2={y(c.l)}
-                className={up ? "stroke-bull" : "stroke-bear"}
+                x1={cx}
+                y1={cy1}
+                x2={cx}
+                y2={cy2}
+                className={bull ? "stroke-bull" : "stroke-bear"}
                 strokeWidth={1}
               />
               <rect
-                x={x(i) - bw * 0.35}
+                x={cx - bw * 0.35}
+                y={top}
                 width={bw * 0.7}
-                y={y(Math.max(c.o, c.c))}
-                height={Math.max(1, Math.abs(y(c.o) - y(c.c)))}
-                className={up ? "fill-bull" : "fill-bear"}
-                opacity={i === view.length - 1 ? 0.6 : 1}
+                height={Math.max(1.5, bot - top)}
+                className={bull ? "fill-bull" : "fill-bear"}
               />
             </g>
           );
         })}
 
-        {/* Market Structure Swings */}
-        {ev.ms.swings
-          .filter((s) => s.i >= offset)
-          .map((s) => (
-            <text
-              key={s.i + s.kind}
-              x={x(s.i - offset)}
-              y={s.kind === "H" ? y(s.price) - 5 : y(s.price) + 12}
-              textAnchor="middle"
-              className={s.kind === "H" ? "fill-bear" : "fill-bull"}
-              style={{ fontSize: 9 }}
-            >
-              {s.kind === "H" ? "▼" : "▲"}
-            </text>
-          ))}
-
-        {/* Market Structure Events (CHoCH / BOS) */}
-        {ev.ms.events
-          .filter((e) => e.i >= offset)
-          .map((e) => (
-            <g key={"e" + e.i + e.dir}>
-              <line
-                x1={x(e.i - offset) - bw * 4}
-                x2={x(e.i - offset)}
-                y1={y(e.level)}
-                y2={y(e.level)}
-                className="stroke-muted-foreground"
-                strokeDasharray="2 2"
-              />
-              <text
-                x={x(e.i - offset) - bw * 2}
-                y={y(e.level) - 3}
-                textAnchor="middle"
-                className="fill-muted-foreground font-mono"
-                style={{ fontSize: 9 }}
-              >
-                {e.type}
-              </text>
-            </g>
-          ))}
-
-        {/* Subtle grid price ticks */}
-        {ticks.map((t) => (
-          <text
-            key={"l" + t}
-            x={W - 2}
-            y={y(t) + 3}
-            textAnchor="end"
-            className="fill-muted-foreground/50 font-mono"
-            style={{ fontSize: 8 }}
-          >
-            {Math.round(t)}
-          </text>
-        ))}
-
-        {/* CVD Sub-pane */}
-        <line x1={0} x2={W} y1={PH} y2={PH} className="stroke-border" />
-        <text
-          x={4}
-          y={PH + 14}
-          className="fill-muted-foreground font-mono"
-          style={{ fontSize: 10 }}
-        >
-          CVD (slope {ev.cvdSlope >= 0 ? "+" : ""}
-          {Math.round(ev.cvdSlope)})
+        {/* CVD Panel Divider */}
+        <line x1={0} y1={PH} x2={W} y2={PH} stroke="currentColor" strokeOpacity={0.2} />
+        <text x={10} y={PH + 14} fill="currentColor" fillOpacity={0.6} fontWeight="bold">
+          CVD DELTA (SLOPE {ev.cvdSlope >= 0 ? "+" : ""}{Math.round(ev.cvdSlope)})
         </text>
-        <polyline
-          fill="none"
-          strokeWidth={1.5}
-          className={ev.cvdSlope >= 0 ? "stroke-bull" : "stroke-bear"}
-          points={cvd.map((v, i) => `${x(i)},${cy(v)}`).join(" ")}
-        />
+
+        {/* CVD Stepped Area Curve */}
+        {cvd.map((v, i) => {
+          if (i === 0) return null;
+          const x1 = x(i - 1);
+          const x2 = x(i);
+          const y1 = cy(cvd[i - 1]!);
+          const y2 = cy(v);
+          const up = v >= cvd[i - 1]!;
+          return (
+            <line
+              key={i}
+              x1={x1}
+              y1={y1}
+              x2={x2}
+              y2={y2}
+              className={up ? "stroke-bull" : "stroke-bear"}
+              strokeWidth={1.5}
+            />
+          );
+        })}
       </svg>
     </div>
   );
