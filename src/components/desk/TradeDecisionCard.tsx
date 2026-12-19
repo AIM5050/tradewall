@@ -5,14 +5,8 @@ import { cn } from "@/lib/utils";
 import {
   Shield,
   AlertTriangle,
-  ArrowUpRight,
-  ArrowDownRight,
   Compass,
-  Layers,
-  Clock,
-  Activity,
   CheckCircle2,
-  XCircle,
 } from "lucide-react";
 
 export function formatRupees(val: number): string {
@@ -94,15 +88,15 @@ export function TradeDecisionCard({
     reasons.push(ev.loc.ok ? `Price is in high-value zone: ${ev.loc.label}.` : "Delta wall confluence verified.");
     reasons.push(`5M Trigger confirmed: ${signal.setup}`);
     if (signal.evidence?.[0]) reasons.push(signal.evidence[0]);
-    if (crudeTime?.activeBox && crudeTime.bias !== "NEUTRAL") {
-      reasons.push(`Aligned with Crude ${crudeTime.activeBox.timeLabel} break (${crudeTime.bias} bias).`);
+    if (crudeTime?.activeReference && crudeTime.bias !== "NEUTRAL") {
+      reasons.push(`Aligned with Crude ${crudeTime.activeReference.timeStr} break (${crudeTime.bias} bias).`);
     }
   } else {
     reasons.push(`1H Trend: ${ev.bias.dir} (Macro Score: ${ev.bias.score > 0 ? "+" : ""}${ev.bias.score})`);
     reasons.push(ev.loc.ok ? `Location: In Zone (${ev.loc.label})` : `Location: In Between Delta Walls (No Man's Land)`);
     reasons.push(`Directional Efficiency: ${((rotation?.efficiency ?? 0) * 100).toFixed(0)}% (${rotation?.classification.replaceAll("_", " ") ?? "NORMAL"})`);
-    if (crudeTime?.activeBox) {
-      reasons.push(`Crude Time Reference: ${crudeTime.activeBox.timeLabel} box bias is ${crudeTime.bias}.`);
+    if (crudeTime?.activeReference) {
+      reasons.push(`Crude Time Reference: ${crudeTime.activeReference.timeStr} box bias is ${crudeTime.bias}.`);
     }
   }
 
@@ -118,93 +112,77 @@ export function TradeDecisionCard({
     concerns.push("CVD delta slope is flat — orderflow lacks aggressive institutional participation.");
   }
   if (crudeTime?.inExclusionWindow) {
-    concerns.push("Within 10-minute exclusion buffer of a major Crude Oil institutional anchor time.");
+    concerns.push(`Crude fixed-time anchor approaching: ${crudeTime.exclusionReason ?? "high-volatility window"}.`);
   }
-  if (currentStop?.sweepRiskWarning) {
-    concerns.push("Stop level coincides with equal highs/lows — heightened risk of liquidity sweep.");
+  if (stops?.setup.sweepRiskWarning) {
+    concerns.push("Stop is near equal highs/lows — vulnerable to liquidity sweep.");
   }
-  if (concerns.length === 0) {
-    concerns.push("No immediate opposing orderflow or structure conflicts detected.");
+  if (currentStop?.exceedsRiskBudget) {
+    concerns.push(`Stop risk (${currentStop.riskPts} pts / ${formatRupees(currentStop.riskRupees)}) exceeds single-lot risk budget.`);
   }
-
-  // 4. Invalidation condition
-  const invalidationText =
-    currentStop?.invalidationCondition ??
-    (signal
-      ? `A confirmed 5M candle close beyond ${signal.sl} invalidates this setup.`
-      : activeTrade
-      ? `A close beyond current stop ${activeTrade.sl} invalidates remaining position.`
-      : `A break of ${ev.analysis.putWall} (Put Wall) or ${ev.analysis.callWall} (Call Wall) with volume flips bias.`);
 
   return (
-    <div className="rounded-lg border border-border bg-card/70 p-4 shadow-sm space-y-4">
-      {/* Top Banner: Current Decision */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-border/60 pb-3.5">
-        <div className="space-y-1">
-          <div className="flex items-center gap-2">
-            <span
-              className={cn(
-                "flex h-2.5 w-2.5 rounded-full animate-pulse",
-                decisionTone === "bull"
-                  ? "bg-bull"
-                  : decisionTone === "bear"
-                  ? "bg-bear"
-                  : decisionTone === "warn"
-                  ? "bg-warn"
-                  : "bg-muted-foreground"
-              )}
-            />
-            <span className="font-mono text-xs font-bold uppercase tracking-wider text-muted-foreground">
-              Institutional Trade Decision · {profile.label}
-            </span>
-          </div>
-          <div
-            className={cn(
-              "font-mono text-xl sm:text-2xl font-black tracking-tight",
-              decisionTone === "bull"
-                ? "text-bull"
-                : decisionTone === "bear"
-                ? "text-bear"
-                : decisionTone === "warn"
-                ? "text-warn"
-                : "text-foreground"
-            )}
-          >
-            {decision}
-          </div>
-          <p className="text-xs text-muted-foreground leading-relaxed">{decisionSub}</p>
-        </div>
-
-        {/* Quality Grade Badge */}
-        <div className="flex sm:flex-col items-center sm:items-end justify-between sm:justify-center gap-1.5 bg-background/50 border border-border/60 rounded-md px-3 py-2">
-          <span className="text-[10px] uppercase font-mono tracking-wider text-muted-foreground">
-            Setup Grade
+    <div className="rounded-lg border border-border bg-card/80 p-4 shadow-sm font-mono space-y-4">
+      {/* Header Badge & Title */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2 border-b border-border/60">
+        <div className="flex items-center gap-2">
+          <Compass className="h-4 w-4 text-primary" />
+          <span className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
+            Institutional Trade Decision Card (Section 17)
           </span>
-          <div className="flex items-center gap-1.5">
-            <span
-              className={cn(
-                "rounded px-2 py-0.5 font-mono text-xs font-bold",
-                signal?.grade?.startsWith("AAA")
-                  ? "bg-bull/20 text-bull border border-bull/30"
-                  : signal
-                  ? "bg-primary/20 text-primary border border-primary/30"
-                  : "bg-muted text-muted-foreground"
-              )}
-            >
-              {signal?.grade ?? (activeTrade?.grade || "SCANNING")}
-            </span>
-            {signal?.confidence && (
-              <span className="font-mono text-xs font-semibold text-foreground">
-                {signal.confidence}%
-              </span>
-            )}
-          </div>
+        </div>
+        <div className="flex items-center gap-2">
+          <span className="text-[10px] rounded bg-muted px-2 py-0.5 text-muted-foreground uppercase">
+            Closed 5M Candle Evaluated
+          </span>
         </div>
       </div>
 
-      {/* Multi-Timeframe Context Pills */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 font-mono text-xs">
-        <div className="rounded border border-border/60 bg-background/40 p-2">
+      {/* Main Big Decision Banner */}
+      <div
+        className={cn(
+          "rounded-md border p-3 flex flex-col md:flex-row md:items-center justify-between gap-3",
+          decisionTone === "bull"
+            ? "border-bull/40 bg-bull/10 text-bull"
+            : decisionTone === "bear"
+            ? "border-bear/40 bg-bear/10 text-bear"
+            : decisionTone === "warn"
+            ? "border-warn/40 bg-warn/10 text-warn"
+            : "border-border bg-muted/20 text-foreground"
+        )}
+      >
+        <div>
+          <div className="text-[10px] font-bold uppercase tracking-wider opacity-80">
+            {activeTrade ? "Position Lifecycle" : "Immediate Action"}
+          </div>
+          <div className="text-lg md:text-xl font-black tracking-tight">{decision}</div>
+          <div className="text-xs font-sans font-medium text-foreground/90 mt-0.5">
+            {decisionSub}
+          </div>
+        </div>
+
+        {signal && (
+          <div className="flex items-center gap-2 md:self-center">
+            <span
+              className={cn(
+                "rounded px-2.5 py-1 text-xs font-black uppercase tracking-wider shadow-sm",
+                signal.grade === "AAA+" || signal.grade === "AAA"
+                  ? "bg-primary text-primary-foreground"
+                  : "bg-muted text-foreground"
+              )}
+            >
+              Grade {signal.grade ?? "A+"}
+            </span>
+            <span className="text-xs font-bold text-foreground">
+              {signal.confidence ?? 85}% Conf
+            </span>
+          </div>
+        )}
+      </div>
+
+      {/* Key Metric Grid */}
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+        <div className="rounded border border-border bg-background/50 p-2">
           <div className="text-[10px] uppercase text-muted-foreground">1H Macro Bias</div>
           <div
             className={cn(
@@ -216,12 +194,29 @@ export function TradeDecisionCard({
                 : "text-muted-foreground"
             )}
           >
-            {ev.bias.dir} <span className="text-[10px] font-normal">({ev.bias.score > 0 ? "+" : ""}{ev.bias.score})</span>
+            {ev.bias.dir} ({ev.bias.score > 0 ? `+${ev.bias.score}` : ev.bias.score})
           </div>
         </div>
 
-        <div className="rounded border border-border/60 bg-background/40 p-2">
-          <div className="text-[10px] uppercase text-muted-foreground">5M CVD Delta Slope</div>
+        <div className="rounded border border-border bg-background/50 p-2">
+          <div className="text-[10px] uppercase text-muted-foreground">Efficiency (10c)</div>
+          <div
+            className={cn(
+              "font-bold mt-0.5",
+              (rotation?.efficiency ?? 1) >= 0.45
+                ? "text-bull"
+                : (rotation?.efficiency ?? 1) < 0.25
+                ? "text-bear"
+                : "text-warn"
+            )}
+          >
+            {((rotation?.efficiency ?? 0) * 100).toFixed(0)}% ·{" "}
+            {rotation?.isRotating ? "Chop" : "Clean"}
+          </div>
+        </div>
+
+        <div className="rounded border border-border bg-background/50 p-2">
+          <div className="text-[10px] uppercase text-muted-foreground">CVD Delta Slope</div>
           <div
             className={cn(
               "font-bold mt-0.5",
@@ -232,21 +227,11 @@ export function TradeDecisionCard({
                 : "text-muted-foreground"
             )}
           >
-            {ev.cvdSlope >= 0 ? "+" : ""}{Math.round(ev.cvdSlope)}
+            {ev.cvdSlope >= 0 ? `+${Math.round(ev.cvdSlope)}` : Math.round(ev.cvdSlope)}
           </div>
         </div>
 
-        <div className="rounded border border-border/60 bg-background/40 p-2">
-          <div className="text-[10px] uppercase text-muted-foreground">Directional Efficiency</div>
-          <div className="font-bold mt-0.5 text-foreground">
-            {((rotation?.efficiency ?? 1) * 100).toFixed(0)}%
-            <span className="text-[10px] font-normal text-muted-foreground ml-1">
-              ({rotation?.classification === "TRENDING" ? "Trend" : "Chop"})
-            </span>
-          </div>
-        </div>
-
-        <div className="rounded border border-border/60 bg-background/40 p-2">
+        <div className="rounded border border-border bg-background/50 p-2">
           <div className="text-[10px] uppercase text-muted-foreground">
             {profile.id === "CRUDEOIL" ? "Crude Time Bias" : "Market Regime"}
           </div>
@@ -260,8 +245,8 @@ export function TradeDecisionCard({
                 : "text-primary"
             )}
           >
-            {profile.id === "CRUDEOIL" && crudeTime?.activeBox
-              ? `${crudeTime.activeBox.timeLabel} ${crudeTime.bias}`
+            {profile.id === "CRUDEOIL" && crudeTime?.activeReference
+              ? `${crudeTime.activeReference.timeStr} ${crudeTime.bias}`
               : ev.regime}
           </div>
         </div>
@@ -283,11 +268,11 @@ export function TradeDecisionCard({
                 className={cn(
                   "rounded px-2.5 py-1 font-bold transition",
                   selectedTier === "AGGRESSIVE"
-                    ? "bg-background text-foreground shadow-sm"
+                    ? "bg-primary text-primary-foreground shadow-sm"
                     : "text-muted-foreground hover:text-foreground"
                 )}
               >
-                Tier A · Aggressive
+                Tier A: Aggressive
               </button>
               <button
                 type="button"
@@ -295,11 +280,11 @@ export function TradeDecisionCard({
                 className={cn(
                   "rounded px-2.5 py-1 font-bold transition",
                   selectedTier === "SETUP"
-                    ? "bg-background text-foreground shadow-sm"
+                    ? "bg-primary text-primary-foreground shadow-sm"
                     : "text-muted-foreground hover:text-foreground"
                 )}
               >
-                Tier B · Setup
+                Tier B: Setup (Default)
               </button>
               <button
                 type="button"
@@ -307,106 +292,78 @@ export function TradeDecisionCard({
                 className={cn(
                   "rounded px-2.5 py-1 font-bold transition",
                   selectedTier === "STRUCTURAL"
-                    ? "bg-background text-foreground shadow-sm"
+                    ? "bg-primary text-primary-foreground shadow-sm"
                     : "text-muted-foreground hover:text-foreground"
                 )}
               >
-                Tier C · Full Structural
+                Tier C: Structural
               </button>
             </div>
           </div>
 
           {currentStop && (
-            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 font-mono text-xs pt-1">
-              <div className="rounded border border-border bg-card p-2">
-                <div className="text-[10px] text-muted-foreground uppercase">Stop Price</div>
-                <div className="text-sm font-bold text-bear">{currentStop.price}</div>
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-xs pt-1 border-t border-border/40">
+              <div>
+                <span className="text-[10px] text-muted-foreground block uppercase">Stop Price</span>
+                <span className="font-bold text-foreground text-sm">{currentStop.price}</span>
               </div>
-              <div className="rounded border border-border bg-card p-2">
-                <div className="text-[10px] text-muted-foreground uppercase">Risk in Points</div>
-                <div className="text-sm font-bold text-foreground">
-                  {currentStop.riskPts.toFixed(1)} pts
-                </div>
-              </div>
-              <div className="rounded border border-border bg-card p-2">
-                <div className="text-[10px] text-muted-foreground uppercase">Risk Per Lot (₹)</div>
-                <div className="text-sm font-bold text-warn">
-                  {formatRupees(currentStop.riskRupees)}
-                </div>
-              </div>
-              <div className="rounded border border-border bg-card p-2">
-                <div className="text-[10px] text-muted-foreground uppercase">Target 1 R:R</div>
-                <div className="text-sm font-bold text-bull">
-                  1:{currentStop.rrT1.toFixed(1)}
-                </div>
-              </div>
-              <div className="rounded border border-border bg-card p-2 col-span-2 sm:col-span-1">
-                <div className="text-[10px] text-muted-foreground uppercase">Target 2 R:R</div>
-                <div className="text-sm font-bold text-bull">
-                  1:{currentStop.rrT2.toFixed(1)}
-                </div>
-              </div>
-            </div>
-          )}
-
-          {currentStop && (
-            <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground pt-1">
-              <span className="font-mono text-[11px]">
-                🛡️ <b>Protected Anchor:</b> {currentStop.significance} ({currentStop.protectedLevel})
-              </span>
-              {currentStop.sweepRiskWarning && (
-                <span className="rounded bg-warn/15 text-warn border border-warn/30 px-1.5 py-0.5 text-[10px] font-bold">
-                  ⚠️ Equal Highs/Lows Sweep Risk
+              <div>
+                <span className="text-[10px] text-muted-foreground block uppercase">Risk Distance</span>
+                <span className="font-bold text-bear">
+                  {currentStop.riskPts.toFixed(1)} pts ({formatRupees(currentStop.riskRupees)})
                 </span>
-              )}
+              </div>
+              <div>
+                <span className="text-[10px] text-muted-foreground block uppercase">R:R at T1</span>
+                <span className="font-bold text-foreground">1:{currentStop.rrT1.toFixed(2)}</span>
+              </div>
+              <div>
+                <span className="text-[10px] text-muted-foreground block uppercase">R:R at T2</span>
+                <span className="font-bold text-bull">1:{currentStop.rrT2.toFixed(2)}</span>
+              </div>
+              <div className="col-span-2 sm:col-span-1">
+                <span className="text-[10px] text-muted-foreground block uppercase">Protected Anchor</span>
+                <span className="font-medium text-muted-foreground truncate block" title={currentStop.significance}>
+                  {currentStop.significance}
+                </span>
+              </div>
             </div>
           )}
         </div>
       )}
 
-      {/* Two Column Grid: Why This Decision & What Concerns Me */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
+      {/* Why This Decision vs What Concerns Me Columns */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
         {/* Why This Decision */}
-        <div className="rounded-md border border-border bg-background/40 p-3 space-y-2">
-          <div className="flex items-center gap-1.5 font-mono text-xs font-bold uppercase tracking-wider text-bull">
-            <CheckCircle2 className="h-3.5 w-3.5 text-bull" />
+        <div className="rounded-md border border-bull/20 bg-bull/5 p-3 space-y-1.5">
+          <div className="flex items-center gap-1.5 text-bull font-bold uppercase tracking-wider text-[11px]">
+            <CheckCircle2 className="h-3.5 w-3.5" />
             <span>Why This Decision</span>
           </div>
-          <ul className="space-y-1.5 text-xs text-muted-foreground">
+          <ul className="space-y-1 font-sans text-foreground/90 leading-relaxed list-disc list-inside">
             {reasons.map((r, i) => (
-              <li key={i} className="flex items-start gap-1.5">
-                <span className="text-bull font-bold">•</span>
-                <span className="text-foreground/90">{r}</span>
-              </li>
+              <li key={i}>{r}</li>
             ))}
           </ul>
         </div>
 
         {/* What Concerns Me */}
-        <div className="rounded-md border border-border bg-background/40 p-3 space-y-2">
-          <div className="flex items-center gap-1.5 font-mono text-xs font-bold uppercase tracking-wider text-warn">
-            <AlertTriangle className="h-3.5 w-3.5 text-warn" />
+        <div className="rounded-md border border-warn/20 bg-warn/5 p-3 space-y-1.5">
+          <div className="flex items-center gap-1.5 text-warn font-bold uppercase tracking-wider text-[11px]">
+            <AlertTriangle className="h-3.5 w-3.5" />
             <span>What Concerns Me</span>
           </div>
-          <ul className="space-y-1.5 text-xs text-muted-foreground">
-            {concerns.map((c, i) => (
-              <li key={i} className="flex items-start gap-1.5">
-                <span className="text-warn font-bold">•</span>
-                <span className="text-foreground/90">{c}</span>
-              </li>
-            ))}
-          </ul>
-        </div>
-      </div>
-
-      {/* What Changes the Current View? */}
-      <div className="rounded-md border border-border/80 bg-muted/20 px-3 py-2 flex items-start gap-2 text-xs">
-        <Compass className="h-4 w-4 text-primary shrink-0 mt-0.5" />
-        <div>
-          <span className="font-mono font-bold uppercase tracking-wider text-foreground mr-1.5">
-            What Changes the Current View?
-          </span>
-          <span className="text-muted-foreground">{invalidationText}</span>
+          {concerns.length > 0 ? (
+            <ul className="space-y-1 font-sans text-foreground/90 leading-relaxed list-disc list-inside">
+              {concerns.map((c, i) => (
+                <li key={i}>{c}</li>
+              ))}
+            </ul>
+          ) : (
+            <p className="font-sans text-muted-foreground text-[11px]">
+              No active warnings. Clean orderflow and clear boundary definition.
+            </p>
+          )}
         </div>
       </div>
     </div>
