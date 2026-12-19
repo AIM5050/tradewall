@@ -1,16 +1,16 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "@tanstack/react-router";
 import { BookOpen, ChevronDown, Sliders, RefreshCw } from "lucide-react";
-import { INSTRUMENTS, type InstrumentId } from "@/lib/instruments";
+import { INSTRUMENTS, type InstrumentId, type InstrumentProfile } from "@/lib/instruments";
+import { builtinProfile, DEFAULT_FLAGS } from "@/lib/instrument-row";
 import { evaluate, deskPulse, type Trade } from "@/lib/engine";
-import { useDesk } from "@/hooks/use-desk";
-import { useJournal } from "@/routes/journal";
+import { useJournal, useMarket, useSettings, type RunnerSyncData } from "@/hooks/use-desk";
 import { cn } from "@/lib/utils";
 import { PriceChart } from "./PriceChart";
 import { TradeDecisionCard } from "./TradeDecisionCard";
 import { Panel, TierPanel, TradeMonitor, WallMap } from "./Widgets";
+import { AuctionGauge, VolumeProfileLadder, useSessionAuction } from "./Auction";
 import { SettingsDialog } from "./SettingsDialog";
-import { Auction } from "./Auction";
 import { ReversalRadar } from "./ReversalRadar";
 import { MarketTapeTable } from "./MarketTapeTable";
 import { Button } from "@/components/ui/button";
@@ -20,30 +20,73 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { clearLocalSnapshots, type MarketTapeSnapshot } from "@/lib/snapshots";
+
+type RunnerSyncState = RunnerSyncData & {
+  snapshots?: Record<string, MarketTapeSnapshot[]>;
+};
 
 export function Dashboard() {
-  const {
-    settings,
-    saveSettings,
-    profile,
-    market,
-    runnerState,
-    syncWithGitHub,
-    isSyncing,
-    lastSyncTime,
-  } = useDesk();
-
+  const [settings, saveSettings] = useSettings();
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [runnerState, setRunnerState] = useState<RunnerSyncState | null>(null);
+  const [isSyncing, setIsSyncing] = useState(false);
+  const [lastSyncTime, setLastSyncTime] = useState<number | null>(null);
   const [tab, setTab] = useState<"walls" | "auction" | "radar" | "tape">("walls");
-  const { trades, mergeTrades } = useJournal();
 
-  // Periodic polling for sync updates
+  const profile: InstrumentProfile = useMemo(() => {
+    return builtinProfile(settings.instrument);
+  }, [settings.instrument]);
+
+  const m = useMarket(settings, profile, runnerState);
+  const { trades, mergeTrades } = useJournal();
+  const closed = useMemo(() => m.candles.slice(0, -1), [m.candles]);
+  const currentPrice = m.ltp;
+  const auction = useSessionAuction(closed);
+  const [snapshots, setSnapshots] = useState<MarketTapeSnapshot[]>([]);
+
+  // Fetch state.json using simple GET with timestamp cache-busting (avoids browser CORS preflight)
+  const syncWithGitHub = async () => {
+    const repo = settings.githubRepo || "AIM5050/tradewall";
+    setIsSyncing(true);
+    try {
+      const cleanRepo = repo.replace(/^https?:\/\/github\.com\//, "").replace(/\/$/, "");
+      const timestamp = Date.now();
+      const rawUrl = `https://raw.githubusercontent.com/${cleanRepo}/market-state/state.json?_cb=${timestamp}`;
+
+      const res = await fetch(rawUrl);
+      if (!res.ok) {
+        throw new Error(`GitHub sync failed: ${res.status}`);
+      }
+      const data: RunnerSyncState = await res.json();
+      setRunnerState(data);
+      setLastSyncTime(timestamp);
+
+      if (data.closedTrades && data.closedTrades.length > 0) {
+        mergeTrades(data.closedTrades);
+      }
+
+      if (data.snapshots && data.snapshots[settings.instrument]) {
+        const clean = (data.snapshots[settings.instrument] || []).filter(
+          (s) => !s.instrument || s.instrument === settings.instrument,
+        );
+        setSnapshots(clean);
+      }
+    } catch (err) {
+      console.warn("Could not sync state from GitHub:", err);
+    } finally {
+      setIsSyncing(false);
+    }
+  };
+
+  // Periodic polling for sync updates (every 45s)
   useEffect(() => {
+    syncWithGitHub();
     const timer = setInterval(() => {
       syncWithGitHub();
     }, 45000);
     return () => clearInterval(timer);
-  }, [syncWithGitHub]);
+  }, [settings.instrument, settings.githubRepo]);
 
   // Sync historical trades from runner state into journal
   useEffect(() => {
@@ -65,40 +108,28 @@ export function Dashboard() {
     fetchJournal();
   }, [runnerState, settings.githubRepo, mergeTrades]);
 
-  // Active instrument data
-  const m = market[profile.id];
-  const currentPrice = m.ltp;
-
   // Evaluate current instrument state
   const ev = useMemo(() => {
-    if (!m.candles || m.candles.length === 0) return null;
-    return evaluate({
-      candles: m.candles,
-      strikes: m.chain,
-      profile,
-      ltp: m.ltp,
-      flags: settings.flags,
-    });
-  }, [m.candles, m.chain, profile, m.ltp, settings.flags]);
+    if (closed.length < 20) return null;
+    return evaluate(closed, m.chain, profile, undefined, settings.flags ?? DEFAULT_FLAGS);
+  }, [closed, m.chain, profile, settings.flags]);
 
   // Compute natural language pulse
   const p = useMemo(() => {
-    if (!ev || m.candles.length < 2) return null;
-    return deskPulse(m.candles, ev);
-  }, [ev, m.candles]);
+    if (!ev || closed.length < 20) return null;
+    return deskPulse(ev);
+  }, [ev, closed.length]);
 
-  // Selected trade key for journal matching
+  // Active trade from runner state or local journal
   const tradeKey = `${profile.id}-${m.lastClosedT ?? "0"}`;
-
-  // Active Trade
   const activeTrade = useMemo(() => {
     if (m.serverTrades && m.serverTrades.length > 0) {
       const match = m.serverTrades.find(
-        (t) => t.status === "OPEN" && (t.instrument === profile.id || !t.instrument)
+        (t: Trade) => t.status === "OPEN" && (t.instrument === profile.id || !t.instrument)
       );
       if (match) return match;
     }
-    return trades.find((t) => t.id === tradeKey) ?? null;
+    return trades.find((t: Trade) => t.id === tradeKey) ?? null;
   }, [trades, tradeKey, m.serverTrades, profile.id]);
 
   const allRunnerOpenTrades = useMemo(() => {
@@ -127,7 +158,7 @@ export function Dashboard() {
                 </button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="start" className="w-48 font-mono text-xs">
-                {INSTRUMENTS.map((inst) => (
+                {Object.values(INSTRUMENTS).map((inst) => (
                   <DropdownMenuItem
                     key={inst.id}
                     onClick={() => saveSettings({ ...settings, instrument: inst.id })}
@@ -393,20 +424,47 @@ export function Dashboard() {
 
             {/* Tab Contents */}
             <div className="rounded-lg border border-border bg-card/60 p-3 shadow-sm">
-              {tab === "walls" && ev && <WallMap ev={ev} />}
-              {tab === "auction" && ev && <Auction ev={ev} />}
-              {tab === "radar" && (
-                <ReversalRadar
-                  candles={m.candles}
-                  ev={ev}
-                  activeTrade={activeTrade ?? null}
-                  instrument={profile.id}
-                />
+              {tab === "walls" && (
+                ev ? (
+                  <WallMap ev={ev} />
+                ) : (
+                  <div className="rounded border border-dashed border-border p-4 text-center text-xs text-muted-foreground">
+                    Waiting for options chain to compute walls and GEX...
+                  </div>
+                )
               )}
+
+              {tab === "auction" && (
+                auction ? (
+                  <div className="space-y-3">
+                    <Panel title="Auction Profile Ladder">
+                      <VolumeProfileLadder a={auction} price={currentPrice} />
+                    </Panel>
+                    <Panel title="Session Auction Context">
+                      <AuctionGauge a={auction} price={currentPrice} />
+                    </Panel>
+                  </div>
+                ) : (
+                  <div className="rounded border border-dashed border-border p-4 text-center text-xs text-muted-foreground">
+                    Waiting for session candles to compute volume profile...
+                  </div>
+                )
+              )}
+
+              {tab === "radar" && (
+                ev ? (
+                  <ReversalRadar ev={ev} />
+                ) : (
+                  <div className="rounded border border-dashed border-border p-4 text-center text-xs text-muted-foreground">
+                    Waiting for market data to evaluate reversal radar...
+                  </div>
+                )
+              )}
+
               {tab === "tape" && (
                 <MarketTapeTable
-                  instrument={profile.id}
-                  snapshots={runnerState?.snapshots?.[profile.id] ?? []}
+                  snapshots={snapshots}
+                  onClear={clearLocalSnapshots}
                 />
               )}
             </div>
